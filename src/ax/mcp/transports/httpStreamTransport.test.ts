@@ -350,6 +350,40 @@ describe('AxMCPStreamableHTTPTransport', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('cancels the body of a response before retrying', async () => {
+    let cancelled = false;
+    let attempts = 0;
+    const fetchMock = vi.fn(async () => {
+      attempts++;
+      if (attempts === 1) {
+        return new Response(
+          new ReadableStream({
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { status: 503, headers: { 'Retry-After': '0' } }
+        );
+      }
+      return jsonResponse({ jsonrpc: '2.0', id: 'list-1', result: {} });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const transport = new AxMCPStreamableHTTPTransport(
+      'https://mcp.example/mcp',
+      { retry: { maxAttempts: 2, baseDelayMs: 0 } }
+    );
+
+    await expect(
+      transport.send({
+        jsonrpc: '2.0',
+        id: 'list-1',
+        method: 'tools/list',
+      })
+    ).resolves.toMatchObject({ id: 'list-1' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(cancelled).toBe(true);
+  });
+
   it('does not retry ambiguous tools/call requests', async () => {
     const fetchMock = vi.fn(async () => new Response('', { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);
