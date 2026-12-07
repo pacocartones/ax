@@ -23,7 +23,12 @@ This ledger tracks portable TypeScript behavior that should be migrated into AxI
 
 ## Open
 
-No entries.
+- `axir-2026-12-07-cancel-retried-mcp-streamable-http-response-body` [axmcp] Cancel retried MCP Streamable HTTP response body
+  - Status: open
+  - Source commit: `59261744297d219283e52eba28a862392863fafa`
+  - TS paths: `src/ax/mcp/transports/httpStreamTransport.ts`, `src/ax/mcp/transports/httpStreamTransport.test.ts`
+  - Impact: Generated Python, Java, C++, Go, and Rust Streamable HTTP transports may drop a retried 429/502/503/504 response without reading or closing its body, holding the connection until garbage collection while the request is retried.
+  - Suggested AxIR work: Add or update the TS-derived conformance fixture.; Update AxIR/Core or descriptor data to match the portable TS behavior.; Run npm run axir:conformance:check and npm run test:axir.
 
 ## Done
 
