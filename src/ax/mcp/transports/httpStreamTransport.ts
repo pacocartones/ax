@@ -900,6 +900,9 @@ export class AxMCPStreamableHTTPTransport implements AxMCPTransport {
         return response;
       }
       const delayMs = this.retryDelayMs(response, attempt);
+      // The retried response is dropped unread; cancel its body so the
+      // connection is released instead of held until garbage collection.
+      await response.body?.cancel().catch(() => undefined);
       await this.delay(delayMs, init.signal ?? undefined);
     }
   }
