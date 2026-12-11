@@ -106,14 +106,7 @@ export class AxMCPHTTPSSETransport implements AxMCPTransport {
 
     const ready = this.createEndpointReady();
     this.streamDone = this.consumeSSEStream(res);
-    // A stream that ends or fails before the endpoint event leaves `ready`
-    // pending forever, so connect() settles on the stream instead.
-    await Promise.race([
-      ready,
-      this.streamDone.then(() => {
-        throw new Error('Legacy MCP SSE endpoint event was not received');
-      }),
-    ]);
+    await ready;
   }
 
   private createEndpointReady(): Promise<void> {
