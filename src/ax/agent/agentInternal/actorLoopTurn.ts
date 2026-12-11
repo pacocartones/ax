@@ -1,3 +1,4 @@
+import { promptOverrideKey } from '../../dsp/modelCallRecorder.js';
 import type {
   AxChatLogEntry,
   AxGenIn,
@@ -27,6 +28,12 @@ import {
   validateActorTurnCodePolicy,
 } from '../runtime.js';
 import type { ActorLoopContext } from './actorLoopContext.js';
+import {
+  appendObservation,
+  continueAppendPrompt,
+  noteFreshValues,
+  noteTurnResults,
+} from './appendPrompt.js';
 import { forwardWithCutOffRetry } from './cutOffReply.js';
 import {
   appendDiscoveryTurnSummary,
@@ -39,6 +46,8 @@ import {
   renderGuidanceLog,
   snapshotChatLogMessages,
 } from './guidanceHelpers.js';
+import { buildAgentStageIdentity } from './stageIdentity.js';
+import { StageTurnRecorder, turnRecordCallback } from './turnRecords.js';
 import { AxAgentClarificationError } from './types.js';
 
 const ACTOR_CODE_POLICY_GUIDANCE =
@@ -320,33 +329,90 @@ export async function runActorTurn<_IN extends AxGenIn>(
     explicitActorDebugHideSystemPrompt ??
     (turn > 0 &&
       actorInstruction === mutableState.lastDebugLoggedActorInstruction);
+  const stageIdentity = buildAgentStageIdentity(
+    s.stagePolicy?.variant ?? 'executor',
+    turn,
+    _options
+  );
   actorCallOptions = {
     ...actorCallOptions,
     debugHideSystemPrompt,
     functions: runtimeContext.getNativeFunctions?.(actorCallOptions),
+    stageIdentity,
   };
+  const onTurnRecord = turnRecordCallback(_options);
+  // The append layout continues from the call the turn used, so it records
+  // the turn's calls even when nobody asked for turn records.
+  const appendPrompt = mutableState.appendPrompt;
+  const turnRecorder =
+    onTurnRecord || appendPrompt
+      ? new StageTurnRecorder(onTurnRecord, stageIdentity)
+      : undefined;
+  if (turnRecorder) {
+    actorCallOptions = turnRecorder.options(actorCallOptions);
+  }
 
   const usageBefore = s.actorProgram.getUsage()?.length ?? 0;
+  // Where this turn's action-log entries start, for the append layout.
+  const turnLogStart = actionLogEntries.length;
   const actorTurnCallback = rlm.actorTurnCallback;
+
+  // With the append layout, a turn after the first sends the previous prompt,
+  // its reply and a message with what is new, in place of a fresh render.
+  const turnValues = appendPrompt
+    ? buildActorPromptValues(
+        actionLogText,
+        guidanceLogText,
+        mutableState.runtimeStateSummary,
+        summarizedActorLogText,
+        contextPressureText
+      )
+    : undefined;
+  const appendedMessages = appendPrompt?.messages;
+  let observation: string | undefined;
+  if (appendPrompt && turnValues && appendedMessages) {
+    observation = appendObservation(
+      appendPrompt,
+      turnValues,
+      s.actorProgram.getSignature().getInputFields()
+    );
+  } else if (appendPrompt && turnValues) {
+    noteFreshValues(appendPrompt, turnValues);
+  }
 
   runtimeContext.beginActorTurn?.();
   // One reply cut off at the output limit must not end the run: nothing has
   // executed yet, so the same turn can simply ask again.
-  const executorResult = await forwardWithCutOffRetry<Record<string, unknown>>(
-    (turnActionLogText) =>
-      s.actorProgram.forward(
-        ai,
-        buildActorPromptValues(
-          turnActionLogText,
-          guidanceLogText,
-          mutableState.runtimeStateSummary,
-          summarizedActorLogText,
-          contextPressureText
-        ),
-        actorCallOptions
-      ),
-    actionLogText
-  );
+  let executorResult: Record<string, unknown>;
+  try {
+    executorResult = await forwardWithCutOffRetry<Record<string, unknown>>(
+      (turnText) =>
+        turnValues && appendedMessages && observation !== undefined
+          ? s.actorProgram.forward(ai, turnValues, {
+              ...actorCallOptions,
+              [promptOverrideKey]: [
+                ...appendedMessages,
+                { role: 'user', content: turnText },
+              ],
+            })
+          : s.actorProgram.forward(
+              ai,
+              buildActorPromptValues(
+                turnText,
+                guidanceLogText,
+                mutableState.runtimeStateSummary,
+                summarizedActorLogText,
+                contextPressureText
+              ),
+              actorCallOptions
+            ),
+      observation ?? actionLogText
+    );
+  } catch (err) {
+    // The calls that ended in this failure were all refused.
+    await turnRecorder?.flush();
+    throw err;
+  }
   if (!debugHideSystemPrompt) {
     mutableState.lastDebugLoggedActorInstruction = actorInstruction;
   }
@@ -389,6 +455,7 @@ export async function runActorTurn<_IN extends AxGenIn>(
     code = codeBeforeNormalization;
   } else {
     if (!code || !trimmedCode) {
+      await turnRecorder?.flush();
       return { shouldBreak: true, shouldContinue: false };
     }
     code = normalizeActorCode(trimmedCode);
@@ -409,6 +476,9 @@ export async function runActorTurn<_IN extends AxGenIn>(
 
     if (policyResult?.violation) {
       const policyViolation = policyResult.violation;
+      // The reply parsed, but the agent would not run it.
+      await turnRecorder?.flush({ refusal: policyViolation });
+      if (appendPrompt) continueAppendPrompt(appendPrompt, turnRecorder?.used);
       const entryTurn = actionLogEntries.length + 1;
       appendGuidanceEntry(guidanceState.entries, {
         turn: entryTurn,
@@ -431,6 +501,9 @@ export async function runActorTurn<_IN extends AxGenIn>(
           return calls.length > 0 ? { _functionCalls: calls } : {};
         })(),
       });
+      if (appendPrompt) {
+        noteTurnResults(appendPrompt, actionLogEntries, turnLogStart);
+      }
 
       if (actorTurnCallback) {
         await actorTurnCallback({
@@ -494,6 +567,18 @@ export async function runActorTurn<_IN extends AxGenIn>(
       s.shouldBubbleUserError(err)
     ) {
       const bubbledError = err instanceof Error ? err : new Error(String(err));
+      await turnRecorder?.flush({
+        execution: {
+          code,
+          output: formatBubbledActorTurnOutput(
+            bubbledError,
+            runtimeContext.effectiveContextConfig.maxRuntimeChars
+          ),
+          isError:
+            err instanceof AxAIServiceAbortedError ||
+            s.shouldBubbleUserError(err),
+        },
+      });
       if (actorTurnCallback) {
         await actorTurnCallback({
           stage: contextStage,
@@ -519,6 +604,8 @@ export async function runActorTurn<_IN extends AxGenIn>(
           chatLogMessages: turnChatLogMessages,
         });
       }
+    } else {
+      await turnRecorder?.flush();
     }
     throw err;
   }
@@ -576,6 +663,12 @@ export async function runActorTurn<_IN extends AxGenIn>(
       return calls.length > 0 ? { _functionCalls: calls } : {};
     })(),
   });
+
+  await turnRecorder?.flush({ execution: { code, output, isError } });
+  if (appendPrompt) {
+    continueAppendPrompt(appendPrompt, turnRecorder?.used);
+    noteTurnResults(appendPrompt, actionLogEntries, turnLogStart);
+  }
 
   if (actorTurnCallback) {
     await actorTurnCallback({

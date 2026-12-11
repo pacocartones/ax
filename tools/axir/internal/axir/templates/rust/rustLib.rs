@@ -1,5 +1,6 @@
 pub mod mcp;
 mod session;
+pub mod train;
 pub use session::{run_control, AxRunControl, AxForwardOptions, AxChatSession, AxSessionSocket, AxSessionWebSocketFactory};
 pub use mcp::{event_route, event_target, AxEventCancellationToken, AxEventClock, AxEventCommand, AxEventContinuation, AxEventCorrelationKey, AxEventDeadLetter, AxEventEnvelope, AxEventInputBuilder, AxEventInputPlan, AxEventInvocationContext, AxEventPath, AxEventPublishReceipt, AxEventRoute, AxEventRouteBuilder, AxEventRun, AxEventRuntime, AxEventSink, AxEventSource, AxEventStore, AxEventTarget, AxExecutionContext, AxInMemoryEventStore, AxManualEventClock, AxMCPCatalogSnapshot, AxMCPClient, AxMCPContinuationState, AxMCPEventSource, AxMCPOAuthOptions, AxMCPResourceSubscriptionPolicy, AxMCPScriptedTransport, AxMCPStdioTransport, AxMCPWebSocketTransport, AxMCPStreamableHTTPTransport, AxMCPTaskHandling, AxMCPTokenSet, AxMCPToolCallOutcome, AxMCPTransport, AxSystemEventClock, AxUCPBinding, AxUCPClient};
 use reqwest::blocking::Client as HttpClient;
@@ -5033,6 +5034,16 @@ pub fn ax_with_runtime_hooks(spec: &str, hooks: AxRuntimeHooks) -> AxResult<AxGe
 }
 
 impl AxGen {
+    /// What a reply must carry for this AxGen to accept it: its output fields
+    /// (each `name`, `title`, `isOptional`), as TypeScript's
+    /// `getReplyContract`. Under a JSON or function output contract the reply
+    /// is an object keyed by name; under the text contract each field is
+    /// written as `<title>: <value>`.
+    pub fn reply_contract(&self) -> AxResult<Value> {
+        let state = core_gen_state(self)?;
+        Ok(core_value_to_json(&_gen_reply_contract(&[state])?))
+    }
+
     pub fn owned_worker_factory(&self) -> Option<Box<dyn FnOnce() -> AxGen + Send>> {
         if self.execution_context.is_some() {return None;}
         let signature=self.signature.clone();
@@ -6319,6 +6330,23 @@ where
     json!({"__agent_observer_id": id})
 }
 
+/// Wrap a turn-record callback as a JSON value for the `onTurnRecord` forward
+/// option. It receives each model call of the run in order; an error it
+/// returns ends the run.
+pub fn agent_turn_record_observer<F>(observer: F) -> Value
+where
+    F: Fn(Value) -> AxResult<()> + 'static,
+{
+    let id = format!(
+        "__agent_turn_record_{}",
+        AX_AGENT_OBSERVER_COUNTER.fetch_add(1, Ordering::Relaxed) + 1
+    );
+    AGENT_TURN_RECORD_REGISTRY.with(|registry| {
+        registry.borrow_mut().insert(id.clone(), Rc::new(observer));
+    });
+    json!({"__agent_turn_record_id": id})
+}
+
 fn agent_context_modules(context:&AxExecutionContext)->AxResult<CoreValue>{
     context.initialize()?;
     let modules = CoreValue::new_list();
@@ -7229,6 +7257,30 @@ impl AxAgent {
     pub fn export_runtime_state(&mut self) -> AxResult<Value> {
         Ok(core_value_to_json(&_agent_export_runtime_state(&[
             self.state.clone(),
+        ])?))
+    }
+
+    /// What a distiller or executor reply must carry, as data: `language`,
+    /// `codeFieldName`, `codeFieldTitle` and the stage's `outputFields` (each
+    /// `name`, `title`, `isOptional`), as TypeScript's `getReplyContract`.
+    /// `stage` is `"executor"` or `"distiller"`.
+    pub fn reply_contract(&self, stage: &str) -> AxResult<Value> {
+        Ok(core_value_to_json(&_agent_reply_contract(&[
+            self.state.clone(),
+            CoreValue::from(stage),
+        ])?))
+    }
+
+    /// A stage's reply contract from an agent's signature and options,
+    /// without building the agent or running it: what `reply_contract(stage)`
+    /// returns on `agent_with_options(spec, options)`, as TypeScript's
+    /// `AxAgent.replyContractFor`. For a trainer whose agent is built per run.
+    pub fn reply_contract_for(spec: &str, options: Value, stage: &str) -> AxResult<Value> {
+        let signature = s(spec)?;
+        Ok(core_value_to_json(&_agent_reply_contract_for(&[
+            core_signature_value(&signature)?,
+            core_value_from_json(&options),
+            CoreValue::from(stage),
         ])?))
     }
 
@@ -11762,9 +11814,22 @@ pub fn run_conformance_fixture(fixture: Value) -> AxResult<()> {
             now_ms: fixture.get("retry_now_ms").and_then(Value::as_f64),
         };
     });
+    let expected_mismatches = fixture.get("expected_code_mismatches").and_then(Value::as_f64).unwrap_or(0.0) as usize;
+    take_code_mismatches();
     let result = run_conformance_fixture_with_deprecations(fixture);
     let delays = REQUEST_RETRY_HOOKS.with(|hooks| std::mem::take(&mut *hooks.borrow_mut()).delays.unwrap_or_default());
+    let mismatches = take_code_mismatches();
     result?;
+    if mismatches.len() != expected_mismatches {
+        return Err(AxError::new(
+            "fixture",
+            format!(
+                "scripted runtime code mismatches: expected {expected_mismatches}, got {}: {}",
+                mismatches.len(),
+                mismatches.join("; ")
+            ),
+        ));
+    }
     if let Some(expected) = expected_delays {
         let want = expected.as_array().cloned().unwrap_or_default();
         let matches = want.len() == delays.len()
@@ -12727,6 +12792,9 @@ fn run_flow_fixture(fixture: &Value) -> AxResult<()> {
     if let Some(expected) = fixture.get("expected_output") {
         expect_json_equal("flow output", actual.get("output").unwrap_or(&Value::Null), expected)?;
     }
+    let chat_options = actual.get("chat_options").and_then(Value::as_array).cloned().unwrap_or_default();
+    let flow_turns = actual.get("turn_records").and_then(Value::as_array).cloned().unwrap_or_default();
+    expect_fixture_turns(fixture, &chat_options, &flow_turns, None)?;
     if let Some(expected) = fixture.get("expected_streaming_output") {
         expect_json_equal("flow streaming output", actual.get("streaming_output").unwrap_or(&Value::Null), expected)?;
     }
@@ -14356,6 +14424,8 @@ fn run_agent_forward_contract_fixture(fixture: &Value) -> AxResult<()> {
         .unwrap_or_default()
         .into();
     let semantic_observer_transcript = Rc::new(RefCell::new(Vec::<Value>::new()));
+    // The turn records the run hands onTurnRecord, in call order.
+    let turn_records = Rc::new(RefCell::new(Vec::<Value>::new()));
     let semantic_observers_enabled = fixture.get("expected_observer_transcript").is_some();
     let install_semantic_observer = |target: &mut serde_json::Map<String, Value>, key: &str, label: &'static str, throws_error: bool| {
         if !semantic_observers_enabled || !target.contains_key(key) {
@@ -14621,6 +14691,20 @@ fn run_agent_forward_contract_fixture(fixture: &Value) -> AxResult<()> {
         if let Some(options) = forward_options.as_object_mut() {
             install_semantic_observer(options, "onUsedSkills", "forward.used_skills", false);
             install_semantic_observer(options, "onUsedMemories", "forward.used_memories", false);
+            if fixture.get("expected_turn_records").is_some() || fixture.get("turn_record_error").is_some() || fixture.get("expected_turn_record_identities").is_some() {
+                let records = turn_records.clone();
+                let failure = fixture.get("turn_record_error").and_then(Value::as_str).map(str::to_string);
+                options.insert(
+                    "onTurnRecord".into(),
+                    agent_turn_record_observer(move |record| {
+                        if let Some(message) = &failure {
+                            return Err(AxError::runtime(message.clone()));
+                        }
+                        records.borrow_mut().push(record);
+                        Ok(())
+                    }),
+                );
+            }
         }
         let mut run_options = AxForwardOptions::from(forward_options);
         if let Some(control) = &fixture_control {
@@ -14697,6 +14781,8 @@ fn run_agent_forward_contract_fixture(fixture: &Value) -> AxResult<()> {
                         expect_json_subset("clarification state", &detail["state"], expected_state)?;
                     }
                     assert_run_projections(&mut agent, &client)?;
+                    // A run that fails still hands over a record for every call.
+                    assert_agent_turn_records(&agent, fixture, &turn_records.borrow())?;
                     return assert_agent_trace(&mut agent, fixture);
                 }
             }
@@ -14754,6 +14840,27 @@ fn run_agent_forward_contract_fixture(fixture: &Value) -> AxResult<()> {
         }
         for (index, options) in client.chat_options.iter().enumerate() {
             expect_json_subset(&format!("chat options {index}"), options, expected)?;
+        }
+    }
+    // The stage identity each chat call carried, in call order.
+    if let Some(expected) = fixture.get("expected_chat_stage_identities") {
+        let identities: Vec<Value> = client
+            .chat_options
+            .iter()
+            .map(|options| {
+                options
+                    .get("stageIdentity")
+                    .or_else(|| options.get("stage_identity"))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            })
+            .collect();
+        expect_json_equal("chat stage identities", &Value::Array(identities), expected)?;
+    }
+    assert_agent_turn_records(&agent, fixture, &turn_records.borrow())?;
+    if let Some(contracts) = fixture.get("expected_reply_contracts").and_then(Value::as_object) {
+        for (stage, expected) in contracts {
+            expect_json_equal(&format!("{stage} reply contract"), &agent.reply_contract(stage)?, expected)?;
         }
     }
     let exact_projection = fixture.get("exact_observable_projection");
@@ -15081,6 +15188,53 @@ fn agent_request_stage(request: &Value) -> &'static str {
     } else {
         "responder"
     }
+}
+
+fn assert_agent_turn_records(agent: &AxAgent, fixture: &Value, turn_records: &[Value]) -> AxResult<()> {
+    if let Some(expected) = fixture.get("expected_turn_records") {
+        expect_json_equal("turn records", &Value::Array(turn_records.to_vec()), expected)?;
+    }
+    // The stage identity of each turn record, in order.
+    if let Some(expected) = fixture.get("expected_turn_record_identities") {
+        let identities: Vec<Value> = turn_records
+            .iter()
+            .map(|record| record.get("identity").cloned().unwrap_or(Value::Null))
+            .collect();
+        expect_json_equal("turn record identities", &Value::Array(identities), expected)?;
+    }
+    let Some(expected) = fixture.get("expected_logged_session_options") else {
+        return Ok(());
+    };
+    // With onTurnRecord set, each logged create_session entry, in the action
+    // log and in the trace, keeps the run's JSON options without the
+    // callback's handle.
+    let action_log = agent.get_action_log();
+    let trace = agent.export_trace()?;
+    let payloads: Vec<Value> = trace
+        .get("events")
+        .and_then(Value::as_array)
+        .map(|events| events.iter().filter_map(|event| event.get("payload").filter(|payload| payload.is_object()).cloned()).collect())
+        .unwrap_or_default();
+    for (label, entries) in [("action log", action_log), ("trace", payloads)] {
+        let mut logged = 0;
+        for entry in &entries {
+            if entry.get("action").and_then(Value::as_str) != Some("create_session") {
+                continue;
+            }
+            logged += 1;
+            let options = entry.get("options").cloned().unwrap_or(Value::Null);
+            expect_json_subset(&format!("{label} create_session options"), &options, expected)?;
+            for key in ["onTurnRecord", "on_turn_record"] {
+                if options.get(key).is_some() {
+                    return Err(AxError::new("fixture", format!("{label} create_session options log {key}")));
+                }
+            }
+        }
+        if logged == 0 {
+            return Err(AxError::new("fixture", format!("{label} has no create_session entry")));
+        }
+    }
+    Ok(())
 }
 
 fn assert_agent_trace(agent: &mut AxAgent, fixture: &Value) -> AxResult<()> {
@@ -15988,6 +16142,20 @@ fn run_agent_runtime_policy_fixture(fixture: &Value) -> AxResult<()> {
     if let Some(expected) = fixture.get("expected_runtime_contract_subset") {
         expect_json_subset("runtime contract", &agent.get_runtime_contract(), expected)?;
     }
+    // Each stage's reply contract, from the agent and from its signature and
+    // options alone (AxAgent::reply_contract_for); both are TS's.
+    if let Some(contracts) = fixture.get("expected_reply_contracts").and_then(Value::as_object) {
+        let spec = fixture["signature"].as_str().unwrap_or("question:string -> answer:string");
+        let options = fixture.get("options").cloned().unwrap_or_else(|| json!({}));
+        for (stage, expected) in contracts {
+            expect_json_equal(&format!("{stage} reply contract"), &agent.reply_contract(stage)?, expected)?;
+            expect_json_equal(
+                &format!("{stage} reply contract without an agent"),
+                &AxAgent::reply_contract_for(spec, options.clone(), stage)?,
+                expected,
+            )?;
+        }
+    }
     if let Some(expected) = fixture.get("expected_policy_subset") {
         expect_json_subset("agent policy", &agent.get_policy(), expected)?;
     }
@@ -16191,10 +16359,11 @@ fn conformance_flow_result(fixture: &Value) -> AxResult<Value> {
     )
     .with_speak_responses(fixture);
     let input = fixture.get("input").cloned().unwrap_or_else(|| json!({}));
-    let forward_options = fixture
+    let mut forward_options = fixture
         .get("forward_options")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    let turn_records = fixture_turn_recorder(fixture, &mut forward_options);
     // control gives the flow's call a recorded run control.
     let flow_control = if fixture_flag(fixture, "control") {
         Some(attach_fixture_control(fixture, &mut client))
@@ -16260,6 +16429,8 @@ fn conformance_flow_result(fixture: &Value) -> AxResult<Value> {
         "plan": plan,
         "output": output,
         "streaming_output": streaming_output,
+        "chat_options": client.chat_options,
+        "turn_records": Value::Array(turn_records.borrow().clone()),
         "control_events": flow_control
             .map(|(_, events)| Value::Array(events.lock().unwrap().clone()))
             .unwrap_or_else(|| json!([])),
@@ -18694,7 +18865,9 @@ fn run_streaming_forward_fixture(fixture: &Value) -> AxResult<()> {
     .with_speak_responses(fixture)
     .with_native_session(fixture);
     let input = fixture.get("input").cloned().unwrap_or_else(|| json!({}));
-    let mut options = AxForwardOptions::from(fixture.get("forward_options").cloned().unwrap_or_else(|| json!({})));
+    let mut forward_options = fixture.get("forward_options").cloned().unwrap_or_else(|| json!({}));
+    let turn_records = fixture_turn_recorder(fixture, &mut forward_options);
+    let mut options = AxForwardOptions::from(forward_options);
     let mut control_events = Arc::new(Mutex::new(Vec::new()));
     // constructor_control gives the program the run control, as the AxGen
     // constructor's control option does; control gives it to the call.
@@ -18750,6 +18923,7 @@ fn run_streaming_forward_fixture(fixture: &Value) -> AxResult<()> {
             if stop_after.is_none() {
                 expect_json_equal("streaming output", &output, fixture.get("expected_output").unwrap_or(&Value::Null))?;
             }
+            expect_fixture_turns(fixture, &client.chat_options, &turn_records.borrow(), Some(program.reply_contract()?))?;
         }
     }
     if let Some(expected) = fixture.get("expected_control_events") {
@@ -19020,6 +19194,55 @@ fn run_flow_cache_sequence_fixture(fixture: &Value) -> AxResult<()> {
     expect_cache_sequence(fixture, "flow cache sequence", calls, client.requests.len(), reads, writes)
 }
 
+// Ask for turn records when the fixture pins them or the callback's error.
+fn fixture_turn_recorder(fixture: &Value, options: &mut Value) -> Rc<RefCell<Vec<Value>>> {
+    let records = Rc::new(RefCell::new(Vec::<Value>::new()));
+    if fixture.get("expected_turn_records").is_none() && fixture.get("turn_record_error").is_none() {
+        return records;
+    }
+    if !options.is_object() {
+        *options = json!({});
+    }
+    let recorded = records.clone();
+    let failure = fixture.get("turn_record_error").and_then(Value::as_str).map(str::to_string);
+    options.as_object_mut().unwrap().insert(
+        "onTurnRecord".into(),
+        agent_turn_record_observer(move |record| {
+            if let Some(message) = &failure {
+                return Err(AxError::runtime(message.clone()));
+            }
+            recorded.borrow_mut().push(record);
+            Ok(())
+        }),
+    );
+    records
+}
+
+// The stage identity on each chat call, the turn records and, for an AxGen,
+// the reply contract.
+fn expect_fixture_turns(fixture: &Value, chat_options: &[Value], records: &[Value], contract: Option<Value>) -> AxResult<()> {
+    if let Some(expected) = fixture.get("expected_chat_stage_identities") {
+        let identities: Vec<Value> = chat_options
+            .iter()
+            .map(|options| {
+                options
+                    .get("stageIdentity")
+                    .or_else(|| options.get("stage_identity"))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            })
+            .collect();
+        expect_json_equal("chat stage identities", &Value::Array(identities), expected)?;
+    }
+    if let Some(expected) = fixture.get("expected_turn_records") {
+        expect_json_equal("turn records", &Value::Array(records.to_vec()), expected)?;
+    }
+    if let Some(expected) = fixture.get("expected_reply_contract") {
+        expect_json_equal("reply contract", &contract.unwrap_or(Value::Null), expected)?;
+    }
+    Ok(())
+}
+
 fn run_simple_forward_fixture(fixture: &Value) -> AxResult<()> {
     let signature = build_fixture_signature(fixture)?;
     let responses = fixture
@@ -19103,7 +19326,9 @@ fn run_simple_forward_fixture(fixture: &Value) -> AxResult<()> {
     .with_client_spec(fixture.get("client"))
     .with_speak_responses(fixture)
     .with_native_session(fixture);
-    let mut options = AxForwardOptions::from(fixture.get("forward_options").cloned().unwrap_or(Value::Null));
+    let mut forward_options = fixture.get("forward_options").cloned().unwrap_or(Value::Null);
+    let turn_records = fixture_turn_recorder(fixture, &mut forward_options);
+    let mut options = AxForwardOptions::from(forward_options);
     // constructor_control gives the program the run control, as the AxGen
     // constructor's control option does; control gives it to the call.
     let control_events = if fixture_flag(fixture, "control") || fixture_flag(fixture, "constructor_control") {
@@ -19183,6 +19408,7 @@ fn run_simple_forward_fixture(fixture: &Value) -> AxResult<()> {
     if let Some(expected) = fixture.get("expected_output") {
         expect_json_equal("forward output", &output, expected)?;
     }
+    expect_fixture_turns(fixture, &client.chat_options, &turn_records.borrow(), Some(program.reply_contract()?))?;
     if let Some(expected) = fixture.get("expected_control_events") {
         let actual = control_events.map(|events| Value::Array(events.lock().unwrap().clone())).unwrap_or_else(|| json!([]));
         expect_json_equal("run control events", &actual, expected)?;
@@ -25931,6 +26157,39 @@ fn core_axgen_memory_cleanup_corrections(args: &[CoreValue]) -> Result<CoreValue
 }
 
 #[allow(dead_code)]
+/// The structured-output contract a request was rendered under, as
+/// AxChatLogEntry.outputContract.
+fn core_chat_log_output_contract(request: &CoreValue) -> &'static str {
+    let call = core_get(request, &CoreValue::from("function_call"), CoreValue::Null);
+    if matches!(call, CoreValue::Map(_)) {
+        let mut name = core_get(&call, &CoreValue::from("name"), CoreValue::Null);
+        if name.as_str().map_or(true, str::is_empty) {
+            let function = core_get(&call, &CoreValue::from("function"), CoreValue::Null);
+            name = core_get(&function, &CoreValue::from("name"), CoreValue::Null);
+        }
+        if name.as_str() == Some("__axOutput") {
+            return "function";
+        }
+    }
+    if let CoreValue::List(functions) = core_get(request, &CoreValue::from("functions"), CoreValue::Null) {
+        for function in functions.borrow().iter() {
+            if core_get(function, &CoreValue::from("name"), CoreValue::Null).as_str() == Some("__axOutput") {
+                return "function";
+            }
+        }
+    }
+    let format = core_get(request, &CoreValue::from("response_format"), CoreValue::Null);
+    if matches!(format, CoreValue::Map(_)) {
+        match core_get(&format, &CoreValue::from("type"), CoreValue::Null).as_str() {
+            Some("json_schema") => return "json_schema",
+            Some("json_object") => return "json_object",
+            _ => {}
+        }
+    }
+    "text"
+}
+
+#[allow(dead_code)]
 fn core_axgen_record_chat_log(args: &[CoreValue]) -> Result<CoreValue, AxError> {
     let gen = core_arg(args, 0);
     let request = core_arg(args, 1);
@@ -25948,6 +26207,10 @@ fn core_axgen_record_chat_log(args: &[CoreValue]) -> Result<CoreValue, AxError> 
                 &CoreValue::from("chat_prompt"),
                 CoreValue::new_list(),
             ),
+        ),
+        (
+            "outputContract",
+            CoreValue::from(core_chat_log_output_contract(&request)),
         ),
         (
             "providerMetadata",
@@ -26180,8 +26443,61 @@ fn entry_method(host: &CoreValue, name: &str) -> CoreValue {
 // The forward options as a Core map. A call's caching function goes in them
 // under caching_function, where intrinsic.axgen.caching_function looks
 // first; the program's own is in the state's options.
+// An agent stage records its AxGen's model calls into a map it shares with
+// the gen (the `_ax_model_calls` option). Options reach a gen as JSON, a copy,
+// so the stage host leaves the shared map here and the JSON names its slot.
+thread_local! {
+    static MODEL_CALL_RECORDERS: RefCell<BTreeMap<String, CoreValue>> = RefCell::new(BTreeMap::new());
+}
+
+const MODEL_CALL_RECORDER_KEY: &str = "_ax_model_calls";
+const MODEL_CALL_RECORDER_SLOT: &str = "__ax_model_calls_slot";
+
+/// Holds a stage's model-call recorder while its gen runs; the slot is freed
+/// when this is dropped.
+struct ModelCallRecorderSlot(Option<String>);
+
+impl Drop for ModelCallRecorderSlot {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.take() {
+            MODEL_CALL_RECORDERS.with(|recorders| {
+                recorders.borrow_mut().remove(&slot);
+            });
+        }
+    }
+}
+
+/// The stage options as JSON for a gen, their recorder kept by reference.
+fn core_stage_options_json(options: &CoreValue) -> (Value, ModelCallRecorderSlot) {
+    let mut json = core_value_to_json(options);
+    let recorder = core_get(options, &CoreValue::from(MODEL_CALL_RECORDER_KEY), CoreValue::Null);
+    if !matches!(recorder, CoreValue::Map(_)) {
+        return (json, ModelCallRecorderSlot(None));
+    }
+    let slot = format!(
+        "model_calls_{}",
+        AX_AGENT_OBSERVER_COUNTER.fetch_add(1, Ordering::Relaxed) + 1
+    );
+    MODEL_CALL_RECORDERS.with(|recorders| {
+        recorders.borrow_mut().insert(slot.clone(), recorder);
+    });
+    if let Some(object) = json.as_object_mut() {
+        object.insert(MODEL_CALL_RECORDER_KEY.into(), json!({ MODEL_CALL_RECORDER_SLOT: slot }));
+    }
+    (json, ModelCallRecorderSlot(Some(slot)))
+}
+
 fn core_forward_options(options: &Value, caching_function: Option<&AxCachingFunction>) -> AxResult<CoreValue> {
     let value = if options.is_object() { core_value_from_json(options) } else { CoreValue::new_map() };
+    if let Some(slot) = options
+        .get(MODEL_CALL_RECORDER_KEY)
+        .and_then(|recorder| recorder.get(MODEL_CALL_RECORDER_SLOT))
+        .and_then(Value::as_str)
+    {
+        if let Some(recorder) = MODEL_CALL_RECORDERS.with(|recorders| recorders.borrow().get(slot).cloned()) {
+            core_set(&value, CoreValue::from(MODEL_CALL_RECORDER_KEY), recorder)?;
+        }
+    }
     if let Some(caching_function) = caching_function {
         core_set(&value, CoreValue::from("caching_function"), core_caching_function_value(caching_function.clone()))?;
     }
@@ -26547,7 +26863,7 @@ impl CoreHost for GenHost {
         match name {
             "forward" => {
                 let values = core_value_to_json(&core_arg(args, 1));
-                let options = core_value_to_json(&core_arg(args, 2));
+                let (options, _recorder) = core_stage_options_json(&core_arg(args, 2));
                 let mut client = core_scoped_client()?;
                 let output = self
                     .gen
@@ -26560,7 +26876,7 @@ impl CoreHost for GenHost {
             // agent's sink.
             "streaming_forward" => {
                 let values = core_value_to_json(&core_arg(args, 1));
-                let options = core_value_to_json(&core_arg(args, 2));
+                let (options, _recorder) = core_stage_options_json(&core_arg(args, 2));
                 let state = core_arg(args, 3);
                 let sink = core_arg(args, 4);
                 let mut client = core_scoped_client()?;
@@ -27360,6 +27676,34 @@ fn core_agent_runtime_close(args: &[CoreValue]) -> Result<CoreValue, AxError> {
 thread_local! {
     static AGENT_OBSERVER_REGISTRY: RefCell<BTreeMap<String, Rc<dyn Fn(Value)>>> =
         RefCell::new(BTreeMap::new());
+    static AGENT_TURN_RECORD_REGISTRY: RefCell<BTreeMap<String, Rc<dyn Fn(Value) -> AxResult<()>>>> =
+        RefCell::new(BTreeMap::new());
+}
+
+// python: _core_agent_turn_record_emit(forward_options, record). Unlike the
+// observers, an error from the callback ends the run.
+fn core_agent_turn_record_emit(args: &[CoreValue]) -> Result<CoreValue, AxError> {
+    let options = core_arg(args, 0);
+    let record = core_arg(args, 1);
+    let callback = core_agent_option(&options, "on_turn_record", "onTurnRecord");
+    if let Some(result) = core_host_try(&callback, "call", &[record.clone()]) {
+        result?;
+        return Ok(CoreValue::Null);
+    }
+    let marker = core_get(
+        &callback,
+        &CoreValue::from("__agent_turn_record_id"),
+        CoreValue::Null,
+    )
+    .text();
+    if marker.is_empty() {
+        return Ok(CoreValue::Null);
+    }
+    let observer = AGENT_TURN_RECORD_REGISTRY.with(|registry| registry.borrow().get(&marker).cloned());
+    if let Some(observer) = observer {
+        observer(core_value_to_json(&record))?;
+    }
+    Ok(CoreValue::Null)
 }
 
 // python: _core_agent_memory_search(state, searches, already_loaded).
@@ -28029,6 +28373,16 @@ impl ScriptedCodeSession {
     }
 }
 
+// Every scripted-runtime step whose expected_code differs from the code the
+// agent ran, for the fixture now running. The agent may absorb the failed step
+// and recover on a later reply, so the fixture fails afterwards unless it
+// declares the mismatches (expected_code_mismatches).
+static CODE_MISMATCHES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn take_code_mismatches() -> Vec<String> {
+    std::mem::take(&mut *CODE_MISMATCHES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
 impl AxCodeSession for ScriptedCodeSession {
     fn execute(&mut self, code: &str, options: Value) -> AxResult<RuntimeEnvelope> {
         if self.closed {
@@ -28045,6 +28399,10 @@ impl AxCodeSession for ScriptedCodeSession {
         };
         if let Some(expected) = step.get("expected_code").and_then(Value::as_str) {
             if expected != code {
+                CODE_MISMATCHES
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(format!("expected code {expected:?}, got {code:?}"));
                 return Err(AxError::runtime(format!(
                     "expected code {expected:?}, got {code:?}"
                 )));

@@ -573,6 +573,7 @@ struct Core {
   static Value agent_memory_search(Value state, Value searches, Value already_loaded);
   static Value agent_skill_search(Value state, Value searches);
   static Value agent_observer_notify(Value state, Value forward_options, Value kind, Value payload);
+  static Value agent_turn_record_emit(Value forward_options, Value record);
   static Value agent_transcribe(Value client, Value request, Value options);
   static Value axgen_speak(Value client, Value request, Value options);
   static Value agent_callable_invoke(Value state, Value request, Value options);
@@ -1320,6 +1321,11 @@ class AxGen : public AxProgram {
  public:
   std::function<std::shared_ptr<AxProgram>()> owned_worker_factory() const override;
   explicit AxGen(Value signature, Value options = Value::object(), AxRuntimeHooks hooks = {});
+  // What a reply must carry for this AxGen to accept it: its output fields
+  // (each name, title, isOptional), as TypeScript's getReplyContract. Under a
+  // JSON or function output contract the reply is an object keyed by name;
+  // under the text contract each field is written as "<title>: <value>".
+  Value get_reply_contract() const;
   Value forward(AIClient& client, Value values, Value options = Value::object());
   Value forward(AIClient& client, Value values, Value options, const AxCancellationToken* cancellation);
   Value forward(AIClient& client, Value values, Value options, const AxRuntimeHooks& hooks);
@@ -1798,6 +1804,15 @@ class AxAgent : public AxProgram {
   AxAgent& add_tool_module(std::string name, const std::vector<Tool>& tools);
   AxAgent& add_child_agent(std::string namespace_name, std::string name, std::shared_ptr<AxAgent> child);
   Value export_runtime_state() const;
+  // What a distiller or executor reply must carry, as data: language,
+  // codeFieldName, codeFieldTitle and the stage's outputFields (each name,
+  // title, isOptional), as TypeScript's getReplyContract.
+  Value get_reply_contract(const std::string& stage = "executor") const;
+  // A stage's reply contract from an agent's signature and options, without
+  // building the agent or running it: what get_reply_contract(stage) returns
+  // on AxAgent(signature, options), as TypeScript's AxAgent.replyContractFor.
+  // For a trainer whose agent is built per run.
+  static Value reply_contract_for(Value signature, Value options = Value::object(), const std::string& stage = "executor");
   Value restore_runtime_state(Value snapshot);
   Value get_optimizer_metadata() const;
   Value get_optimizable_components() const;

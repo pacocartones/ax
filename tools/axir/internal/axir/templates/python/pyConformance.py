@@ -476,6 +476,13 @@ class ScriptedTransport:
         return self(request)
 
 
+# Every scripted-runtime step whose expected_code differs from the code the
+# agent ran, for the fixture now running. The agent may absorb the failed
+# step and recover on a later reply, so the fixture fails afterwards unless
+# it declares the mismatches (expected_code_mismatches).
+_CODE_MISMATCHES: list[str] = []
+
+
 class ScriptedCodeSession(AxCodeSession):
     def __init__(self, runtime, globals_, options=None):
         self.runtime = runtime
@@ -491,6 +498,7 @@ class ScriptedCodeSession(AxCodeSession):
         step = copy.deepcopy(self.runtime.script.pop(0))
         expected = step.get("expected_code")
         if expected is not None and expected != code:
+            _CODE_MISMATCHES.append(f"expected code {expected!r}, got {code!r}")
             raise RuntimeError(f"expected code {expected!r}, got {code!r}")
         if "expected_options_subset" in step:
             _assert_subset(options or {}, step["expected_options_subset"], "runtime execute options")
@@ -726,10 +734,15 @@ def run_fixture(fixture: dict[str, Any], *, source: str | None = None):
     _REQUEST_RETRY_HOOKS["sleep"] = None if fixture.get("kind") == "ai_cancellation" else delays.append
     _REQUEST_RETRY_HOOKS["random"] = (lambda: float(fixture["retry_random"])) if "retry_random" in fixture else None
     _REQUEST_RETRY_HOOKS["now_ms"] = (lambda: float(fixture["retry_now_ms"])) if "retry_now_ms" in fixture else None
+    _CODE_MISMATCHES.clear()
     try:
         result = _run_fixture_with_deprecations(fixture, source=source)
     finally:
         _REQUEST_RETRY_HOOKS.update({"sleep": None, "random": None, "now_ms": None})
+    mismatches = list(_CODE_MISMATCHES)
+    _CODE_MISMATCHES.clear()
+    if len(mismatches) != int(fixture.get("expected_code_mismatches", 0)):
+        raise FixtureError(f"scripted runtime code mismatches: expected {int(fixture.get('expected_code_mismatches', 0))}, got {len(mismatches)}: {mismatches!r}")
     if "expected_retry_delays_ms" in fixture and (not isinstance(result, dict) or result.get("ok", True)):
         expected = fixture["expected_retry_delays_ms"]
         if len(delays) != len(expected) or any(abs(float(got) - float(want)) > 1e-6 for got, want in zip(delays, expected)):
@@ -1492,6 +1505,34 @@ def _run_strip_internal(fixture):
     _assert_equal(result, fixture["expected_output"], "strip internal")
 
 
+def _fixture_turn_recorder(fixture, options):
+    """Ask for turn records when the fixture pins them or the callback's error."""
+    records = []
+    if "expected_turn_records" not in fixture and "turn_record_error" not in fixture:
+        return options, records
+    def _record_turn(record):
+        if "turn_record_error" in fixture:
+            raise RuntimeError(fixture["turn_record_error"])
+        records.append(record)
+    options = dict(options or {})
+    options["on_turn_record"] = _record_turn
+    return options, records
+
+
+def _assert_turn_fixture(fixture, client, records, program=None):
+    """The stage identity on each chat call, the turn records, the reply contract."""
+    if "expected_chat_stage_identities" in fixture:
+        identities = []
+        for options in client.chat_options:
+            options = options or {}
+            identities.append(options.get("stageIdentity", options.get("stage_identity")))
+        _assert_equal(identities, fixture["expected_chat_stage_identities"], "chat stage identities")
+    if "expected_turn_records" in fixture:
+        _assert_equal(records, fixture["expected_turn_records"], "turn records")
+    if "expected_reply_contract" in fixture:
+        _assert_equal(program.get_reply_contract(), fixture["expected_reply_contract"], "reply contract")
+
+
 def _run_forward(fixture):
     sig = _build_signature(fixture)
     tools, tool_calls = _build_tools(fixture.get("tools") or [])
@@ -1540,6 +1581,7 @@ def _run_forward(fixture):
     call_token = _fixture_cancellation(fixture.get("call_cancellation"))
     if call_token is not None:
         forward_options = {**(forward_options or {}), "cancellation": call_token}
+    forward_options, turn_records = _fixture_turn_recorder(fixture, forward_options)
     # The process-wide formatter, restored after the forward.
     previous_global_formatter = _snapshot_global_function_result_formatter()
     if "global_function_result_formatter" in fixture:
@@ -1570,6 +1612,7 @@ def _run_forward(fixture):
         _assert_equal(processor_calls, fixture["expected_processor_calls"], "field processor calls")
     if "expected_output" in fixture:
         _assert_equal(output, fixture["expected_output"], "forward output")
+    _assert_turn_fixture(fixture, client, turn_records, gen)
     if "expected_control_events" in fixture:
         _assert_equal(control_events, fixture["expected_control_events"], "run control events")
     _assert_request_roles(fixture, client)
@@ -1916,6 +1959,7 @@ def _run_streaming_forward(fixture):
     call_token = _fixture_cancellation(fixture.get("call_cancellation"))
     if call_token is not None:
         run_options["cancellation"] = call_token
+    run_options, turn_records = _fixture_turn_recorder(fixture, run_options)
     deltas = []
     stop_after = fixture.get("stop_after_deltas")
     try:
@@ -1945,6 +1989,7 @@ def _run_streaming_forward(fixture):
         _assert_equal(deltas, fixture.get("expected_deltas") or [], "streaming deltas")
         if stop_after is None:
             _assert_equal(output, fixture.get("expected_output"), "streaming output")
+        _assert_turn_fixture(fixture, client, turn_records, gen)
     if "expected_control_events" in fixture:
         _assert_equal(control_events, fixture["expected_control_events"], "run control events")
     _assert_session_log(fixture, client)
@@ -2064,6 +2109,7 @@ def _run_flow(fixture):
         forward_options = copy.deepcopy(fixture.get("forward_options") or {})
         if fixture.get("control"):
             control_events = _attach_fixture_control(fixture, client, forward_options)
+        forward_options, turn_records = _fixture_turn_recorder(fixture, forward_options)
         if fixture.get("operation") == "streaming":
             output = list(fl.streaming_forward(client, fixture.get("input") or {}, forward_options))
         else:
@@ -2080,6 +2126,7 @@ def _run_flow(fixture):
     if "expected_output" in fixture:
         _assert_equal(output, fixture["expected_output"], "flow output")
     _assert_flow_control_events(fixture, control_events, node_events)
+    _assert_turn_fixture(fixture, client, turn_records)
     if "expected_streaming_output" in fixture:
         _assert_equal(output, fixture["expected_streaming_output"], "flow streaming output")
     if "expected_request_count" in fixture and len(client.requests) != fixture["expected_request_count"]:
@@ -2755,6 +2802,8 @@ def _semantic_available_skills_index(system):
 
 
 def _run_agent_forward(fixture):
+    # The turn records the run hands on_turn_record, in call order.
+    turn_records = []
     client = ConformanceScriptedAI(fixture.get("responses") or [], fixture.get("stream_events") or [], fixture.get("transcribe_responses") or [], fixture.get("features"), speak_responses=fixture.get("speak_responses"))
     runtime = None
     agent_options = copy.deepcopy(fixture.get("options") or {})
@@ -2919,6 +2968,12 @@ def _run_agent_forward(fixture):
             forward_options.update(control_options)
             if forward_runtime is not None:
                 forward_options["runtime"] = forward_runtime
+            if "expected_turn_records" in fixture or "turn_record_error" in fixture or "expected_turn_record_identities" in fixture:
+                def _record_turn(record):
+                    if "turn_record_error" in fixture:
+                        raise RuntimeError(fixture["turn_record_error"])
+                    turn_records.append(record)
+                forward_options["on_turn_record"] = _record_turn
             if streaming:
                 stop_after = fixture.get("stop_after_deltas")
                 stream = ag.streaming_forward(client, fixture.get("input") or {}, forward_options)
@@ -2941,6 +2996,7 @@ def _run_agent_forward(fixture):
                 _assert_subset(exc.state, fixture["expected_clarification_state"], "clarification state")
             if ag is not None:
                 _assert_agent_trace(ag, fixture)
+            _assert_agent_turn_records(fixture, ag, turn_records)
             _assert_agent_run_projections(fixture, ag, client, stream_deltas, control_events, observer_calls, observer_marks)
             return
         raise
@@ -2949,6 +3005,8 @@ def _run_agent_forward(fixture):
         if expected and expected in str(exc):
             if ag is not None:
                 _assert_agent_trace(ag, fixture)
+            # A run that fails still hands over a record for every call.
+            _assert_agent_turn_records(fixture, ag, turn_records)
             _assert_agent_run_projections(fixture, ag, client, stream_deltas, control_events, observer_calls, observer_marks)
             return
         raise
@@ -2992,6 +3050,16 @@ def _run_agent_forward(fixture):
             raise FixtureError("fixture expected chat options but none were recorded")
         for index, options in enumerate(client.chat_options):
             _assert_subset(options, fixture["expected_chat_options_all_subset"], f"chat options {index}")
+    # The stage identity each chat call carried, in call order.
+    if "expected_chat_stage_identities" in fixture:
+        identities = []
+        for options in client.chat_options:
+            options = options or {}
+            identities.append(options.get("stageIdentity", options.get("stage_identity")))
+        _assert_equal(identities, fixture["expected_chat_stage_identities"], "chat stage identities")
+    _assert_agent_turn_records(fixture, ag, turn_records)
+    for stage, expected_contract in (fixture.get("expected_reply_contracts") or {}).items():
+        _assert_equal(ag.get_reply_contract(stage), expected_contract, f"{stage} reply contract")
     projection = fixture.get("exact_observable_projection") or {}
     if "stateRoundtrip" in projection:
         _assert_equal(state_roundtrip_projection, projection["stateRoundtrip"], "exact agent state roundtrip projection")
@@ -3161,6 +3229,41 @@ def _assert_agent_run_projections(fixture, ag, client, deltas, control_events, o
     if "expected_chat_log_shape" in fixture and ag is not None:
         shape = [{"name": entry.get("name"), "stage": entry.get("stage")} for entry in ag.get_chat_log()]
         _assert_equal(shape, fixture["expected_chat_log_shape"], "agent chat log shape")
+
+
+def _assert_agent_turn_records(fixture, ag, turn_records):
+    if "expected_turn_records" in fixture:
+        _assert_equal(turn_records, fixture["expected_turn_records"], "turn records")
+    # The stage identity of each turn record, in order.
+    if "expected_turn_record_identities" in fixture:
+        identities = [record.get("identity") for record in turn_records]
+        _assert_equal(identities, fixture["expected_turn_record_identities"], "turn record identities")
+    expected = fixture.get("expected_logged_session_options")
+    if expected is None:
+        return
+    # With on_turn_record set, the action log and the trace still encode as
+    # JSON, and each logged create_session entry keeps the run's JSON options
+    # without the callback.
+    action_log = ag.get_action_log()
+    trace = ag.export_trace()
+    try:
+        json.dumps(action_log)
+        json.dumps(trace)
+    except (TypeError, ValueError) as exc:
+        raise FixtureError(f"agent action log or trace does not encode as JSON: {exc}") from exc
+    sources = (
+        ("action log", [entry for entry in action_log if isinstance(entry, dict)]),
+        ("trace", [event.get("payload") for event in (trace.get("events") or []) if isinstance(event, dict) and isinstance(event.get("payload"), dict)]),
+    )
+    for label, entries in sources:
+        logged = [entry.get("options") for entry in entries if entry.get("action") == "create_session"]
+        if not logged:
+            raise FixtureError(f"{label} has no create_session entry")
+        for options in logged:
+            _assert_subset(options, expected, f"{label} create_session options")
+            for key in ("onTurnRecord", "on_turn_record"):
+                if key in (options or {}):
+                    raise FixtureError(f"{label} create_session options log {key}")
 
 
 def _assert_agent_trace(ag, fixture):
@@ -3340,6 +3443,13 @@ def _run_agent_runtime_policy(fixture):
             _assert_equal([item["qualified_name"] for item in selected],case["expected"],"native agent selection")
     if "expected_runtime_contract_subset" in fixture:
         _assert_subset(ag.get_runtime_contract(), fixture["expected_runtime_contract_subset"], "runtime contract")
+    # Each stage's reply contract, from the agent and from its signature and
+    # options alone (AxAgent.reply_contract_for); both are TS's.
+    for stage, expected_contract in (fixture.get("expected_reply_contracts") or {}).items():
+        _assert_equal(ag.get_reply_contract(stage), expected_contract, f"{stage} reply contract")
+        static_contract = AxAgent.reply_contract_for(
+            fixture.get("signature", "question:string -> answer:string"), fixture.get("options") or {}, stage)
+        _assert_equal(static_contract, expected_contract, f"{stage} reply contract without an agent")
     if "expected_policy_subset" in fixture:
         _assert_subset(ag.get_policy(), fixture["expected_policy_subset"], "agent policy")
     if "expected_policy_registry_subset" in fixture:

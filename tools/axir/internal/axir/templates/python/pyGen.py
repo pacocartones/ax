@@ -562,6 +562,16 @@ class AxGen:
     def get_traces(self):
         return list(self.traces)
 
+    def get_reply_contract(self, stage: str | None = None) -> dict[str, Any]:
+        """What a reply has to carry for this AxGen to accept it: its output fields.
+
+        Under a JSON or function output contract the reply is an object keyed
+        by field ``name``; under the text contract each field is written as
+        ``<title>: <value>``. ``stage`` is accepted for the agent's signature
+        and ignored.
+        """
+        return _gen_reply_contract(self)
+
     def get_chat_log(self):
         return list(self.chat_log)
 
@@ -1396,6 +1406,27 @@ def _core_tool_context(context):
     return out
 
 
+def _core_string_title_from_camel(value):
+    # As the agent's helper: a field name as TypeScript titles it.
+    text = re.sub(r"Code$", " Code", str(value))
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text).strip()
+    return text[:1].upper() + text[1:]
+
+
+def _core_agent_turn_record_emit(forward_options, record):
+    """Hand one turn record to the run's ``on_turn_record`` callback.
+
+    Agents and a forward of an AxGen given ``on_turn_record`` emit through
+    it. An error the callback raises is not caught: it ends the run, as it
+    does in TypeScript.
+    """
+    forward_options = forward_options or {}
+    callback = forward_options.get("on_turn_record") or forward_options.get("onTurnRecord")
+    if callable(callback):
+        callback(copy.deepcopy(record))
+    return None
+
+
 def _core_tool_invoke(fn, params, context=None):
     context = _core_tool_context(context)
     name = str(getattr(fn, "name", "") or "tool")
@@ -1710,11 +1741,26 @@ def _core_axgen_memory_cleanup_corrections(gen):
     return None
 
 
+def _core_chat_log_output_contract(request):
+    """The structured-output contract a request was rendered under, as AxChatLogEntry.outputContract."""
+    call = _core_get(request, "function_call")
+    if isinstance(call, dict):
+        name = call.get("name") or _core_get(call.get("function"), "name", "")
+        if name == "__axOutput":
+            return "function"
+    if any(_core_get(function, "name") == "__axOutput" for function in _core_get(request, "functions") or []):
+        return "function"
+    response_format = _core_get(request, "response_format")
+    kind = _core_get(response_format, "type", "") if isinstance(response_format, dict) else ""
+    return kind if kind in ("json_schema", "json_object") else "text"
+
+
 def _core_axgen_record_chat_log(gen, request, response):
     chat_log = _core_get(gen, "chat_log", [])
     entry = {
         "model": _core_get(request, "model"),
         "messages": _core_get(request, "chat_prompt", []),
+        "outputContract": _core_chat_log_output_contract(request),
         "response": response,
         "remote_id": _core_get(response, "remote_id", _core_get(response, "id")),
         "session_id": _core_get(response, "session_id"),

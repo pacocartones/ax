@@ -171,7 +171,9 @@ type ScriptStep = {
   expected_bindings?: JsonMap;
   result:
     | { type: 'final' | 'respond' | 'askClarification'; args: Json[] }
-    | { is_error: true; kind: 'error'; error_category: string; error: string };
+    | { is_error: true; kind: 'error'; error_category: string; error: string }
+    // The step ran and printed this: the turn's output, and the stage goes on.
+    | { output: string };
 };
 
 function scriptedRuntime(script: ScriptStep[]): AxCodeRuntime {
@@ -200,6 +202,7 @@ function scriptedRuntime(script: ScriptStep[]): AxCodeRuntime {
           Object.assign(bindings, step.bindings_patch);
           Object.assign(globals ?? {}, step.bindings_patch);
           const result = step.result;
+          if ('output' in result) return result.output;
           if ('is_error' in result) throw new Error(result.error);
           const complete = globals?.[result.type] as
             | ((...args: unknown[]) => unknown)
@@ -230,6 +233,74 @@ function scriptedRuntime(script: ScriptStep[]): AxCodeRuntime {
       };
     },
   };
+}
+
+// The executor's turns, each as the call whose reply it used (its last).
+function checkPromptLayout(
+  name: string,
+  layout: 'fresh' | 'append',
+  records: JsonMap[]
+): void {
+  type Message = { role: string; content?: unknown; cache?: unknown };
+  const turns = new Map<number, JsonMap>();
+  const retried: [number, JsonMap][] = [];
+  for (const record of records) {
+    const identity = record.identity as JsonMap;
+    if (identity.stage === 'executor') {
+      const turn = identity.turn as number;
+      const earlier = turns.get(turn);
+      if (earlier) retried.push([turn, earlier]);
+      turns.set(turn, record);
+    }
+  }
+  const shape = (messages: Message[]) =>
+    messages.map(({ role, content }) => JSON.stringify({ role, content }));
+  // A turn asked again (a cut-off reply) sends the same prompt, at most with
+  // a note added to its last message; the next turn continues from the last.
+  for (const [turn, record] of retried) {
+    const used = shape(turns.get(turn)!.messages as Message[]);
+    const sent = shape(record.messages as Message[]);
+    if (
+      record.accepted !== false ||
+      sent.length !== used.length ||
+      sent.slice(0, -1).some((message, at) => used[at] !== message)
+    ) {
+      throw new Error(
+        `${name}: executor turn ${turn} was asked again with another prompt`
+      );
+    }
+  }
+  const ordered = [...turns.entries()].sort(([a], [b]) => a - b);
+  if (ordered.length < 3) {
+    throw new Error(`${name}: the layout check needs three executor turns`);
+  }
+  ordered.forEach(([turn, record], index) => {
+    const messages = record.messages as Message[];
+    const roles = messages.map((message) => message.role).join(',');
+    if (layout === 'fresh' || index === 0) {
+      if (roles !== 'system,user') {
+        throw new Error(
+          `${name}: executor turn ${turn} is not rendered afresh`
+        );
+      }
+      return;
+    }
+    const previous = ordered[index - 1]![1];
+    const prefix = [
+      ...shape(previous.messages as Message[]),
+      JSON.stringify({ role: 'assistant', content: previous.reply }),
+    ];
+    const sent = shape(messages);
+    if (
+      sent.length !== prefix.length + 1 ||
+      prefix.some((message, at) => sent[at] !== message) ||
+      messages.at(-1)!.role !== 'user'
+    ) {
+      throw new Error(
+        `${name}: executor turn ${turn} does not extend turn ${ordered[index - 1]![0]}`
+      );
+    }
+  });
 }
 
 // ----- cases -----
@@ -302,6 +373,25 @@ type Case = {
   // name for it until the next major version, and pins that each chat call
   // gets it.
   call_timeout_ms?: number;
+  // Pin the stage identity (agent, stage, component, turn and run) that TS
+  // attaches to every ai.chat call, in call order.
+  stage_identity?: boolean;
+  // Pin the turn records TS hands onTurnRecord, in call order: each model
+  // call's stage identity, exact messages, reply, whether Ax took it, the
+  // correction it sent back, and what the executed code returned.
+  turn_records?: boolean;
+  // TS's onTurnRecord throws this message on the first record: the run ends
+  // with it.
+  turn_record_error?: string;
+  // Port-only: with onTurnRecord set, the ports' action log and trace must
+  // still encode as JSON, and each logged create_session entry must carry
+  // these options and no turn-record callback. TS logs no run options.
+  logged_session_options?: JsonMap;
+  // Check the executor's turn records against its prompt layout before the
+  // fixture is written: 'fresh' renders each turn as a system and a user
+  // message; 'append' sends the previous turn's prompt, its used reply and
+  // one new user message.
+  prompt_layout?: 'fresh' | 'append';
   // Pin the first request of each stage (distiller, executor, responder)
   // in full: every message's role and content, as each port must send them.
   first_requests?: boolean;
@@ -427,6 +517,15 @@ async function record(name: string, spec: Case): Promise<JsonMap | undefined> {
   if (spec.call_timeout_ms !== undefined) {
     forwardOptions.timeout = spec.call_timeout_ms;
   }
+  const turnRecords: JsonMap[] = [];
+  if (spec.turn_records || spec.turn_record_error !== undefined) {
+    forwardOptions.onTurnRecord = (record: unknown) => {
+      if (spec.turn_record_error !== undefined) {
+        throw new Error(spec.turn_record_error);
+      }
+      turnRecords.push(clone(record) as JsonMap);
+    };
+  }
   // The run lifecycle events, in order, with their paths; with a steer,
   // every event.
   const controlEvents: JsonMap[] = [];
@@ -530,6 +629,52 @@ async function record(name: string, spec: Case): Promise<JsonMap | undefined> {
     };
     fixture.expected_chat_options_all_subset = { timeoutMs: timeout };
     fixture.description = `An agent forward timeout reaches each of the ${chatOptions.length} stage ai.chat calls, as TS's forward timeout does (this extractor checks TS with timeout: ${timeout}).`;
+  }
+  if (spec.stage_identity) {
+    const identities = chatOptions.map(
+      (options) => (options.stageIdentity ?? null) as Json
+    );
+    if (identities.length === 0 || identities.some((value) => !value)) {
+      throw new Error(
+        `${name}: TS sent an ai.chat call without a stage identity`
+      );
+    }
+    fixture.expected_chat_stage_identities = identities;
+  }
+  if (spec.turn_records) {
+    if (turnRecords.length !== calls()) {
+      throw new Error(
+        `${name}: TS recorded ${turnRecords.length} turns for ${calls()} model calls`
+      );
+    }
+    if (spec.prompt_layout) {
+      checkPromptLayout(name, spec.prompt_layout, turnRecords);
+    }
+    fixture.expected_turn_records = turnRecords;
+    // What each code stage's reply must carry, as getReplyContract says.
+    const contracts = ag as unknown as {
+      getReplyContract: (stage?: 'executor' | 'distiller') => Json;
+    };
+    fixture.expected_reply_contracts = {
+      executor: clone(contracts.getReplyContract('executor')),
+      distiller: clone(contracts.getReplyContract('distiller')),
+    };
+  }
+  if (spec.turn_record_error !== undefined) {
+    if (error !== spec.turn_record_error) {
+      throw new Error(
+        `${name}: TS ended with ${error ?? 'no error'}, not the onTurnRecord error`
+      );
+    }
+    fixture.turn_record_error = spec.turn_record_error;
+  }
+  if (spec.logged_session_options) {
+    if (!spec.turn_records) {
+      throw new Error(`${name}: logged_session_options needs turn_records`);
+    }
+    fixture.expected_logged_session_options = clone(
+      spec.logged_session_options
+    );
   }
   if (spec.keeps_date_text) {
     if (kind !== 'agent_forward') {
@@ -677,7 +822,7 @@ const streamed = (...chunks: ChunkSpec[]): ResponseSpec => ({
 });
 const step = (
   code: string,
-  type: ScriptStep['result']['type'],
+  type: Extract<ScriptStep['result'], { type: unknown }>['type'],
   ...args: Json[]
 ): ScriptStep => ({ expected_code: code, result: { type, args } });
 
@@ -690,6 +835,53 @@ const baseRuntime = (): ScriptStep[] => [
   step(EXECUTE, 'final', 'Answer the question', EVIDENCE),
 ];
 const baseActors = (): ResponseSpec[] => [actor(DISTILL), actor(EXECUTE)];
+// Replies with no code field label (agent-forward-plain-text-executor-reply).
+const TWO_FENCES = '```js\nconsole.log(1)\n```\n```js\nconsole.log(2)\n```';
+// An executor run of four turns for the prompt layout fixtures: one that
+// prints, one refused, one that prints, then final(). With cutOff, the third
+// turn is cut off twice first.
+const layoutActors = (cutOffTwice = false): ResponseSpec[] => [
+  actor(DISTILL),
+  actor('console.log(15 + 15)'),
+  actor(TWO_FENCES),
+  ...(cutOffTwice ? [cutOff(), cutOff()] : []),
+  actor('console.log("days")'),
+  actor(EXECUTE),
+  { content: 'Answer: Refunds take 30 days.' },
+];
+const CRM_LOOKUP: JsonMap = {
+  namespace: 'crm',
+  description: 'Customer records',
+  functions: [
+    {
+      name: 'lookup',
+      description: 'Look up a customer by id',
+      parameters: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      },
+    },
+  ],
+};
+// Executor turns whose results carry more than their code's output: a tool
+// call (its result, the console line and the new runtime binding), then a
+// console line, then the final.
+const layoutRealActors = (): ResponseSpec[] => [
+  actor('final("Answer the question", {})'),
+  actor(
+    "const found = await crm.lookup({ id: 'c-1' }); console.log('found', JSON.stringify(found))"
+  ),
+  actor("console.log('days', 30)"),
+  actor('final("Answer the question", { answer: "30 days" })'),
+  { content: 'Answer: Refunds take 30 days.' },
+];
+const layoutRuntime = (): ScriptStep[] => [
+  step(DISTILL, 'final', 'Answer the question', {}),
+  { expected_code: 'console.log(15 + 15)', result: { output: '30' } },
+  { expected_code: 'console.log("days")', result: { output: 'days' } },
+  step(EXECUTE, 'final', 'Answer the question', EVIDENCE),
+];
 // A reply the output limit cut off, with the text that arrived before it.
 const cutOff = (content = ''): ResponseSpec => ({
   results: [{ index: 0, content, finish_reason: 'length' }],
@@ -1258,6 +1450,57 @@ const cases: Record<string, Case> = {
     first_requests: true,
     pin_stage_requests: ['distiller', 'executor'],
   }),
+  // Turn records from a real engine: each call's record carries what the
+  // engine printed for the code it ran, a printed line, or "(no output)".
+  'agent-runtime-real-turn-records': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off' },
+    features: { functions: false, streaming: false, structured_outputs: false },
+    responses: [
+      actor("console.log('checked')"),
+      actor('final("Answer the question", {})'),
+      actor('final("Answer the question", { answer: "none" })'),
+      { content: 'Answer: none' },
+    ],
+    runtime_script: [],
+    real_runtime: true,
+    turn_records: true,
+  }),
+  // The append layout in the real JavaScript runtime: each later executor
+  // turn extends the one before with everything the turn added to the action
+  // log (a tool result, console lines, new runtime bindings). The fresh twin
+  // pins the same run's default layout.
+  'agent-runtime-real-prompt-layout-append': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: {
+      directResponse: 'off',
+      promptLayout: 'append',
+      functionDiscovery: false,
+      functions: [CRM_LOOKUP],
+    },
+    port_options: { callable_results: { 'crm.lookup': { value: {} } } },
+    features: { functions: false, streaming: false, structured_outputs: false },
+    responses: layoutRealActors(),
+    runtime_script: [],
+    real_runtime: true,
+    turn_records: true,
+    prompt_layout: 'append',
+  }),
+  'agent-runtime-real-prompt-layout-fresh': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: {
+      directResponse: 'off',
+      functionDiscovery: false,
+      functions: [CRM_LOOKUP],
+    },
+    port_options: { callable_results: { 'crm.lookup': { value: {} } } },
+    features: { functions: false, streaming: false, structured_outputs: false },
+    responses: layoutRealActors(),
+    runtime_script: [],
+    real_runtime: true,
+    turn_records: true,
+    prompt_layout: 'fresh',
+  }),
   // Two forwards on one agent: each stage of the second run restores its own
   // earlier actions and says so.
   'agent-first-requests-second-forward': legacyCompletionFixture({
@@ -1376,6 +1619,37 @@ const cases: Record<string, Case> = {
       { content: 'Answer: Refunds take 30 days.' },
     ],
     runtime_script: baseRuntime(),
+  }),
+  // A cut-off reply whose text does not parse is cut off too, not a missing
+  // field: the turn asks again with the same prompt and no correction. The
+  // executor's requests are pinned, so a correction would show.
+  'agent-forward-cut-off-reply-unparseable-label': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off' },
+    features: { functions: false, streaming: false, structured_outputs: false },
+    responses: [
+      actor(DISTILL),
+      cutOff('Javascript Code:'),
+      actor(EXECUTE),
+      { content: 'Answer: Refunds take 30 days.' },
+    ],
+    runtime_script: baseRuntime(),
+    first_requests: true,
+    pin_stage_requests: ['executor'],
+  }),
+  'agent-forward-cut-off-reply-unparseable-json': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off' },
+    features: { functions: false, streaming: false, structured_outputs: false },
+    responses: [
+      actor(DISTILL),
+      cutOff('{"javascriptCode":"console.log(\\"part'),
+      actor(EXECUTE),
+      { content: 'Answer: Refunds take 30 days.' },
+    ],
+    runtime_script: baseRuntime(),
+    first_requests: true,
+    pin_stage_requests: ['executor'],
   }),
   // The distiller's turn recovers the same way; its requests are pinned.
   'agent-forward-cut-off-reply-distiller': legacyCompletionFixture({
@@ -1772,6 +2046,188 @@ const cases: Record<string, Case> = {
     responses: [...baseActors(), { content: 'Answer: Refunds take 30 days.' }],
     runtime_script: baseRuntime(),
     call_timeout_ms: 250,
+  }),
+  // Every stage model call carries its identity: the distiller's turn, the
+  // executor's two turns (the first fails at runtime), then the responder,
+  // with the run id the caller put in its usage context.
+  'agent-forward-stage-identity': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off' },
+    forward_options: { usageContext: { runId: 'run-7' } },
+    responses: [
+      ...playbookActors(),
+      { content: 'Answer: Refunds take 30 days.' },
+    ],
+    runtime_script: playbookRuntime(),
+    stage_identity: true,
+  }),
+  'agent-streaming-forward-stage-identity': {
+    options: { directResponse: 'off' },
+    responses: [...playbookActors(), answerStream()],
+    runtime_script: playbookRuntime(),
+    stage_identity: true,
+  },
+  // One turn record per model call, in order: the distiller's turn, an
+  // executor reply with two fenced blocks (parsed, but not run), the final
+  // turn, then a responder reply Ax refuses and the retry it takes.
+  'agent-forward-turn-records': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off' },
+    forward_options: { usageContext: { runId: 'run-7' } },
+    responses: [
+      actor(DISTILL),
+      actor('```js\nconsole.log(1)\n```\n```js\nconsole.log(2)\n```'),
+      actor(EXECUTE),
+      { content: 'Answer:' },
+      { content: 'Answer: Refunds take 30 days.' },
+    ],
+    runtime_script: baseRuntime(),
+    turn_records: true,
+  }),
+  'agent-streaming-forward-turn-records': {
+    options: { directResponse: 'off' },
+    responses: [...baseActors(), answerStream()],
+    runtime_script: baseRuntime(),
+    turn_records: true,
+  },
+  // A responder whose every retry is refused ends the run. The last refused
+  // call is recorded like the others, not accepted.
+  'agent-forward-turn-records-retries-exhausted': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off' },
+    forward_options: { maxRetries: 1 },
+    responses: [
+      ...baseActors(),
+      { content: 'Answer:' },
+      { content: 'Answer:' },
+    ],
+    runtime_script: baseRuntime(),
+    turn_records: true,
+  }),
+  'agent-streaming-forward-turn-records-retries-exhausted': {
+    options: { directResponse: 'off' },
+    forward_options: { maxRetries: 1 },
+    responses: [
+      ...baseActors(),
+      streamed(text('Answer:', true)),
+      streamed(text('Answer:', true)),
+    ],
+    runtime_script: baseRuntime(),
+    turn_records: true,
+  },
+  // The run options Ax logs (the action log's create_session entry, and the
+  // trace event that carries it) leave out onTurnRecord and any other
+  // callable, so the log still encodes as JSON; the run keeps them. TS logs
+  // no run options; the ports check their action log and trace.
+  'agent-forward-turn-records-logs-json-clean': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off' },
+    forward_options: { usageContext: { runId: 'run-7' } },
+    responses: [...baseActors(), { content: 'Answer: Refunds take 30 days.' }],
+    runtime_script: baseRuntime(),
+    turn_records: true,
+    logged_session_options: { usageContext: { runId: 'run-7' } },
+  }),
+  // An executor reply with no code field label is the code. With native
+  // structured outputs the agent asks for one JSON object, but a reply that
+  // is not JSON is read as text, and a lone output field takes unlabelled
+  // text (a json_object rung refuses it instead). This is the step server's
+  // client: no native functions, no streaming. Two fenced blocks, with or
+  // without the label, are refused before anything runs: the fence check
+  // reads the reply as written, not the parsed field, which keeps only the
+  // first block. Plain code with no label and no fence runs.
+  'agent-forward-plain-text-executor-reply': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off' },
+    features: { functions: false, streaming: false },
+    responses: [
+      actor(DISTILL),
+      { content: TWO_FENCES },
+      { content: `Javascript Code: ${TWO_FENCES}` },
+      { content: EXECUTE },
+      { content: 'Answer: Refunds take 30 days.' },
+    ],
+    runtime_script: baseRuntime(),
+    turn_records: true,
+  }),
+  // A reply cut off at the output limit has a turn record: refused, with no
+  // correction and no execution, and the retry's prompt is the first one's.
+  // Its text would have parsed: the finish reason alone refuses it. This is
+  // how a step server's trainer reports a completion its engine cut off.
+  'agent-forward-cut-off-reply-turn-records': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off' },
+    features: { functions: false, streaming: false },
+    responses: [
+      actor(DISTILL),
+      {
+        results: [
+          {
+            index: 0,
+            content: JSON.stringify({ javascriptCode: EXECUTE }),
+            finish_reason: 'length',
+          },
+        ],
+      },
+      actor(EXECUTE),
+      { content: 'Answer: Refunds take 30 days.' },
+    ],
+    runtime_script: baseRuntime(),
+    turn_records: true,
+  }),
+  // The executor's append prompt layout: each turn after the first sends the
+  // previous turn's prompt, its used reply and one user message with the
+  // turn's result and the inputs that changed. The second turn's reply is
+  // refused (two fenced blocks) and its policy note follows it.
+  'agent-forward-prompt-layout-append': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off', promptLayout: 'append' },
+    features: { functions: false, streaming: false, structured_outputs: false },
+    responses: layoutActors(),
+    runtime_script: layoutRuntime(),
+    turn_records: true,
+    prompt_layout: 'append',
+  }),
+  // The same run with promptLayout: 'fresh', the default: every executor
+  // turn is rendered afresh.
+  'agent-forward-prompt-layout-fresh': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off', promptLayout: 'fresh' },
+    features: { functions: false, streaming: false, structured_outputs: false },
+    responses: layoutActors(),
+    runtime_script: layoutRuntime(),
+    turn_records: true,
+    prompt_layout: 'fresh',
+  }),
+  // With the append layout, a turn cut off twice asks again with the cut-off
+  // note at the end of its last message, and the next turn continues from
+  // that prompt. Each cut-off call has its turn record; every executor
+  // request is pinned too.
+  'agent-forward-prompt-layout-append-cut-off': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off', promptLayout: 'append' },
+    features: { functions: false, streaming: false, structured_outputs: false },
+    responses: layoutActors(true),
+    runtime_script: layoutRuntime(),
+    first_requests: true,
+    pin_stage_requests: ['executor'],
+    turn_records: true,
+    prompt_layout: 'append',
+  }),
+  'agent-streaming-forward-prompt-layout-append': {
+    options: { directResponse: 'off', promptLayout: 'append' },
+    responses: [...layoutActors().slice(0, -1), answerStream()],
+    runtime_script: layoutRuntime(),
+    turn_records: true,
+    prompt_layout: 'append',
+  },
+  // An error from onTurnRecord ends the run.
+  'agent-forward-turn-record-error': legacyCompletionFixture({
+    kind: 'agent_forward',
+    options: { directResponse: 'off' },
+    responses: [...baseActors(), { content: 'Answer: Refunds take 30 days.' }],
+    runtime_script: baseRuntime(),
+    turn_record_error: 'trainer is gone',
   }),
   'agent-forward-keeps-date-text-call-false': legacyCompletionFixture({
     kind: 'agent_forward',
@@ -2180,3 +2636,133 @@ await record('agent-forward-resume-clarification-state', {
     { ...baseRuntime()[1]!, expected_bindings: savedBindings },
   ],
 });
+
+// The agent's own helper calls carry the stage `summarizer`, so a trainer or
+// router can place them without reading the prompt. TS makes them for its
+// trajectory checkpoints; the ports make theirs for a resolved-error tombstone
+// (agent-tombstone-llm), at another point of the run. The identity is TS's:
+// the first summarizer call of a TS run whose actor log outgrows the budget.
+// Like a stage call, a summarizer call has its turn record, so a trainer that
+// pairs each staged call with its record finds one.
+{
+  const name = 'agent-tombstone-llm-stage-identity';
+  const identities: (Json | null)[] = [];
+  const recordIdentities: Json[] = [];
+  let executorCalls = 0;
+  const ai = new AxMockAIService<string>({
+    features: { functions: false, streaming: false },
+    chatResponse: async ({ chatPrompt }, chatOptions) => {
+      identities.push((chatOptions?.stageIdentity ?? null) as Json);
+      const system = String(chatPrompt[0]?.content ?? '');
+      const reply = (content: string): AxChatResponse => ({
+        results: [{ index: 0, content, finishReason: 'stop' }],
+      });
+      if (system.includes('trajectory summarizer')) {
+        return reply('Checkpoint Summary: Objective: none');
+      }
+      if (system.includes('You (`distiller`)')) {
+        return reply('Javascript Code: await final("Answer the question", {})');
+      }
+      if (system.includes('You (`executor`)')) {
+        executorCalls++;
+        return reply(
+          executorCalls <= 6
+            ? `Javascript Code: console.log('${executorCalls}${'x'.repeat(3000)}')`
+            : 'Javascript Code: await final("Answer the question", { answer: "Paris" })'
+        );
+      }
+      return reply('Answer: Paris');
+    },
+  });
+  await agent('question:string -> answer:string', {
+    functionDiscovery: false,
+    directResponse: 'off',
+    maxTurns: 10,
+    runtime: new AxJSRuntime(),
+    contextPolicy: { preset: 'lean', budget: 'compact' },
+  }).forward(
+    ai,
+    { question: 'Capital of France?' },
+    {
+      usageContext: { runId: 'run-7' },
+      onTurnRecord: (record) => {
+        recordIdentities.push(record.identity as Json);
+      },
+    }
+  );
+  if (JSON.stringify(recordIdentities) !== JSON.stringify(identities)) {
+    throw new Error(`${name}: TS did not record every call in call order`);
+  }
+  const summarizer = identities.find(
+    (identity) => (identity as JsonMap | null)?.stage === 'summarizer'
+  );
+  if (!summarizer || identities.some((identity) => !identity)) {
+    throw new Error(`${name}: TS sent a summarizer call without its identity`);
+  }
+  const stage = (stageName: string): JsonMap => ({
+    ...(summarizer as JsonMap),
+    stage: stageName,
+    componentId: `agent.stage.${stageName}`,
+  });
+  writeFixture(name, {
+    kind: 'agent_forward',
+    description:
+      "Port-only: the ports' tombstone summarizer call carries the summarizer stage identity TS gives its own summarizer calls.",
+    signature: 'question:string -> answer:string',
+    input: { question: 'Capital of France?' },
+    options: { contextFields: [], tombstoning: true, actorMode: 'completion' },
+    forward_options: { usageContext: { runId: 'run-7' } },
+    restore_runtime_state: {
+      action_log: [
+        {
+          code: 'callThing()',
+          output: 'TypeError: callThing is not a function',
+          tags: ['error'],
+          turn: 1,
+          type: 'code',
+        },
+        {
+          code: 'defineThing(); callThing()',
+          output: 'ok',
+          tags: [],
+          turn: 2,
+          type: 'code',
+        },
+      ],
+    },
+    responses: [
+      {
+        content: JSON.stringify({
+          completion: { type: 'final', args: ['Answer the question', {}] },
+        }),
+      },
+      {
+        content: JSON.stringify({
+          completion: {
+            type: 'final',
+            args: ['Answer the question', { answer: 'Paris' }],
+          },
+        }),
+      },
+      {
+        content:
+          '[TOMBSTONE]: Resolved the callThing TypeError by defining it before use.',
+      },
+      { content: 'Answer: Paris' },
+    ],
+    expected_output: { answer: 'Paris' },
+    expected_request_count: 4,
+    expected_chat_stage_identities: [
+      stage('distiller'),
+      stage('executor'),
+      summarizer,
+      stage('responder'),
+    ],
+    expected_turn_record_identities: [
+      stage('distiller'),
+      stage('executor'),
+      summarizer,
+      stage('responder'),
+    ],
+  });
+}

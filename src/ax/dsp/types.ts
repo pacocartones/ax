@@ -287,6 +287,19 @@ export type AxProgramForwardOptions<MODEL> = AxAIServiceOptions & {
   stepHooks?: AxStepHooks;
   selfTuning?: boolean | AxSelfTuningConfig;
 
+  // Training
+  /**
+   * The stage name this program's model calls report in their
+   * `stageIdentity`, and that its turn records carry. AxGen uses `gen` when
+   * it is not set; AxFlow sets each node's to the node name.
+   */
+  stage?: string;
+  /**
+   * Called once per model call, in call order, with exactly what the model
+   * was given and wrote and whether Ax took the reply.
+   */
+  onTurnRecord?: import('./modelCallRecorder.js').AxTurnRecordCallback;
+
   // AxGen-specific options (previously in AxGenOptions)
   description?: string;
   thoughtFieldName?: string;
@@ -461,6 +474,13 @@ export type AxChatLogEntry = {
   name?: string;
   model: string;
   messages: AxChatLogMessage[];
+  /**
+   * The structured-output contract the prompt was rendered under: `function`
+   * (the reply fills Ax's output function), `json_schema`, `json_object`, or
+   * `text`. A training corpus built from the log should be rendered under the
+   * contract the model will be served with.
+   */
+  outputContract?: import('./modelCallRecorder.js').AxModelCallOutputContract;
   /** Response text blocks with per-block citations, scoped to this round trip. */
   textBlocks?: (import('../ai/types.js').AxChatResponseTextBlock & {
     resultIndex: number;

@@ -1317,7 +1317,7 @@ func TestCapabilityManifestsAndGeneratedPackageShape(t *testing.T) {
 				checkGeneratedFileContains(t, dir, "runtime/goja/goja.go", "package goja", "func NewRuntime(options ...Option) *Runtime", "func (r *Runtime) RegisterCallable", "gojavm.New")
 				checkGeneratedFileContains(t, dir, "runtime/goja/goja_test.go", "TestExecuteSurfacesConsoleLogsOnIntermediateStep", "TestExecuteResetsLogsBetweenTurns", "TestConsoleVariantsDoNotThrow", "TestAgentProviderErrorKeepsGenerateTypeAndCause")
 				checkGeneratedFileContains(t, dir, "errors_test.go", "TestErrorsAsReachesAxErrorThroughServiceError", "TestAsAxErrorReportsEnvelopePresence", "TestIsRetryableFollowsCoreStatusSet", "TestGenerateErrorValueRoundTripKeepsCause")
-				checkGeneratedFileContains(t, dir, "ordered_values_test.go", "TestForwardReturnsPlainMaps", "TestInternalForwardKeepsKeyOrder", "TestMapCopiesListEachKeyOnce", "TestDeleteThenSetListsKeyOnceAtTheEnd", "TestJSONTextOmitsOrderListsAndHTMLEscapes", "TestMCPWireJSONOmitsOrderListsAndEscapesControlCharacters", "TestLoneSurrogateEscapesKeepTheirHalves", "TestStreamedSplitSurrogatePairJoins")
+				checkGeneratedFileContains(t, dir, "ordered_values_test.go", "TestForwardReturnsPlainMaps", "TestInternalForwardKeepsKeyOrder", "TestMapCopiesListEachKeyOnce", "TestDeleteThenSetListsKeyOnceAtTheEnd", "TestJSONTextOmitsOrderListsAndHTMLEscapes", "TestMCPWireJSONOmitsOrderListsAndEscapesControlCharacters", "TestLoneSurrogateEscapesKeepTheirHalves", "TestStreamedSplitSurrogatePairJoins", "TestTurnRecordRunLogsEncodeAsJSON")
 				checkGeneratedFileContains(t, dir, "examples/runtime_profiles/javascript_goja/main.go", "go-javascript-goja-profile-ok", "ax.NewAgent", "agent.Test(runtime", "while (true) {}")
 			case "rust":
 				checkGeneratedFileContains(t, dir, "Cargo.toml", `name = "axllm"`, "reqwest", "rustls-tls", "rquickjs", "runtime-quickjs", `required-features = ["runtime-quickjs"]`, "tungstenite", `realtime = ["dep:tungstenite"]`)
@@ -3007,6 +3007,7 @@ func TestAxAgentConformanceFixturesLoad(t *testing.T) {
 				"expected_context_result",
 				"expected_context_result_subset",
 				"expected_context_events_subset",
+				"expected_reply_contracts",
 				"expected_error_contains",
 			} {
 				if _, ok := fixture[key]; ok {

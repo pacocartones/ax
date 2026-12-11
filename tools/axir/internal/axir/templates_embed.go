@@ -782,6 +782,84 @@ var javaAxMCPWebSocketTransport string
 //go:embed templates/python/pyTypesafeMCPTest.py
 var pyTypesafeMCPTest string
 
+//go:embed templates/python/pyTrain.py
+var pyTrain string
+
+//go:embed templates/python/pyTrainTRL.py
+var pyTrainTRL string
+
+//go:embed templates/python/pyTrainVerl.py
+var pyTrainVerl string
+
+//go:embed templates/python/pyTrainVerlData.py
+var pyTrainVerlData string
+
+//go:embed templates/python/pyTrainTinker.py
+var pyTrainTinker string
+
+//go:embed templates/python/pyTrainTinkerSdk.py
+var pyTrainTinkerSdk string
+
+//go:embed templates/python/pyTrainTest.py
+var pyTrainTest string
+
+//go:embed templates/python/pyTrainTRLTest.py
+var pyTrainTRLTest string
+
+//go:embed templates/python/pyTrainVerlTest.py
+var pyTrainVerlTest string
+
+//go:embed templates/python/pyTrainTinkerTest.py
+var pyTrainTinkerTest string
+
+//go:embed templates/python/pyTrainTinkerSdkTest.py
+var pyTrainTinkerSdkTest string
+
+//go:embed templates/python/pyTinkerSdkNoKeyExample.py
+var pyTinkerSdkNoKeyExample string
+
+//go:embed templates/python/pyTinkerSdkRealRunExample.py
+var pyTinkerSdkRealRunExample string
+
+//go:embed templates/python/pyTrainingNoKeyExample.py
+var pyTrainingNoKeyExample string
+
+//go:embed templates/python/pyProgramTrainingNoKeyExample.py
+var pyProgramTrainingNoKeyExample string
+
+//go:embed templates/python/pyTrainRemote.py
+var pyTrainRemote string
+
+//go:embed templates/python/pyTrainRemoteTest.py
+var pyTrainRemoteTest string
+
+//go:embed templates/go/goTrainStep.go.txt
+var goTrainStep string
+
+//go:embed templates/go/goTrainStepTest.go.txt
+var goTrainStepTest string
+
+//go:embed templates/cpp/cppTrainStep.hpp
+var cppTrainStepHeader string
+
+//go:embed templates/cpp/cppTrainStep.cpp
+var cppTrainStepSource string
+
+//go:embed templates/cpp/cppTrainStepTest.cpp
+var cppTrainStepTest string
+
+//go:embed templates/java/javaAxStepServer.java
+var javaAxStepServer string
+
+//go:embed templates/java/javaAxStepServerTest.java
+var javaAxStepServerTest string
+
+//go:embed templates/rust/rustTrainStep.rs
+var rustTrainStep string
+
+//go:embed templates/rust/rustTrainStepTest.rs
+var rustTrainStepTest string
+
 //go:embed templates/go/goTypesafeMCPTest.go.txt
 var goTypesafeMCPTest string
 

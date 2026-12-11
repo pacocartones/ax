@@ -424,7 +424,9 @@ module @ax.gen version "0.1" {
         %schema_options = core.map
         core.set %schema_options["strictStructuredOutputs"] = true
         core.set %schema_options["flexibleJsonFieldsAsString"] = true
-        %output_schema = core.call @schema_to_json_schema_impl(%output_fields, "output", %schema_options)
+        // As in TS, the schema's title is "Schema"; the wrapper names it
+        // "output".
+        %output_schema = core.call @schema_to_json_schema_impl(%output_fields, "Schema", %schema_options)
         %schema_wrap = core.map
         core.set %schema_wrap["name"] = "output"
         core.set %schema_wrap["strict"] = true
@@ -432,8 +434,12 @@ module @ax.gen version "0.1" {
         %response_format = core.map
         core.set %response_format["type"] = "json_schema"
         core.set %response_format["schema"] = %schema_wrap
+        // TS sends decisionFields only for a signature with decision fields.
         %decisions = core.call @evidence_request_fields_impl(%output_fields)
-        core.set %response_format["decisionFields"] = %decisions
+        %has_decisions = core.call intrinsic.truthy(%decisions)
+        core.if %has_decisions {
+          core.set %response_format["decisionFields"] = %decisions
+        }
         %annotations = core.call @signature_output_value_descriptions_impl(%output_fields)
         %has_annotations = core.call intrinsic.truthy(%annotations)
         core.if %has_annotations {
@@ -463,6 +469,454 @@ module @ax.gen version "0.1" {
     }
   }
 
+  op ax.gen.semantic @model_call_recorder_impl {
+    attr core_kind = "func"
+    attr emit_module = "gen"
+    attr private = true
+    tag "src/ax/dsp/modelCallRecorder.ts#modelCallRecorderKey"
+    type signature = "(json) -> json"
+    body @entry(%runtime_options: json) {
+      // An agent that records its model calls passes a recorder under this
+      // private key. The forward takes it off its own options, so it never
+      // reaches the AI service, tools or nested programs.
+      %recorder = core.get %runtime_options["_ax_model_calls"] default null
+      core.call intrinsic.map.delete(%runtime_options, "_ax_model_calls")
+      core.return %recorder
+    }
+  }
+
+  op ax.gen.semantic @prompt_override_impl {
+    attr core_kind = "func"
+    attr emit_module = "gen"
+    attr private = true
+    tag "src/ax/dsp/modelCallRecorder.ts#promptOverrideKey"
+    type signature = "(json) -> json"
+    body @entry(%runtime_options: json) {
+      // An agent's append prompt layout passes the chat prompt to send under
+      // this private key, in place of the one the forward would render: the
+      // previous turn's prompt, its reply and what is new. The forward takes
+      // it off its own options, so it never reaches the AI service.
+      %override = core.get %runtime_options["_ax_prompt_override"] default null
+      core.call intrinsic.map.delete(%runtime_options, "_ax_prompt_override")
+      %is_list = core.type_is %override type "list"
+      core.if %is_list {
+        %copy_text = core.call intrinsic.json.stringify(%override)
+        %copy = core.call intrinsic.json.parse(%copy_text)
+        core.return %copy
+      }
+      %none = core.call intrinsic.none()
+      core.return %none
+    }
+  }
+
+  op ax.gen.semantic @model_call_begin_impl {
+    attr core_kind = "func"
+    attr emit_module = "gen"
+    attr private = true
+    tag "src/ax/dsp/modelCallRecorder.ts#ModelCallRecorder.begin"
+    type signature = "(json, json) -> void"
+    body @entry(%recorder: json, %request: json) {
+      // A model call begins when its request goes out: exactly the prompt,
+      // functions and response format sent, and the structured-output
+      // contract they were rendered under.
+      %recording = core.type_is %recorder type "object"
+      core.if %recording {} else {
+        core.return
+      }
+      core.call @model_call_settle_impl(%recorder, false, "")
+      %empty_list = core.list
+      %empty_map = core.map
+      %call = core.map
+      %prompt = core.get %request["chat_prompt"] default %empty_list
+      %prompt_text = core.call intrinsic.json.stringify(%prompt)
+      %messages = core.call intrinsic.json.parse(%prompt_text)
+      core.set %call["messages"] = %messages
+      %functions = core.get %request["functions"] default %empty_list
+      %function_count = core.call intrinsic.len(%functions)
+      %has_functions = core.call intrinsic.gt(%function_count, 0)
+      %offers_output = core.let false
+      core.if %has_functions {
+        %specs = core.list
+        core.for %function in %functions {
+          %spec = core.map
+          %function_name = core.get %function["name"] default ""
+          %is_output_function = core.call intrinsic.eq(%function_name, "__axOutput")
+          core.if %is_output_function {
+            %offers_output = core.let true
+          }
+          core.set %spec["name"] = %function_name
+          %function_description = core.get %function["description"] default ""
+          core.set %spec["description"] = %function_description
+          %parameters = core.get %function["parameters"] default null
+          %has_parameters = core.call intrinsic.is_not_none(%parameters)
+          core.if %has_parameters {
+            core.set %spec["parameters"] = %parameters
+          }
+          core.append %specs, %spec
+        }
+        %specs_text = core.call intrinsic.json.stringify(%specs)
+        %specs_copy = core.call intrinsic.json.parse(%specs_text)
+        core.set %call["functions"] = %specs_copy
+      }
+      %response_format = core.get %request["response_format"] default null
+      %has_format = core.type_is %response_format type "object"
+      %format_type = core.let ""
+      core.if %has_format {
+        %format_text = core.call intrinsic.json.stringify(%response_format)
+        %format_copy = core.call intrinsic.json.parse(%format_text)
+        core.set %call["responseFormat"] = %format_copy
+        %format_type = core.get %response_format["type"] default ""
+      }
+      %contract = core.let "text"
+      %is_json_schema = core.call intrinsic.eq(%format_type, "json_schema")
+      core.if %is_json_schema {
+        %contract = core.let "json_schema"
+      }
+      %is_json_object = core.call intrinsic.eq(%format_type, "json_object")
+      core.if %is_json_object {
+        %contract = core.let "json_object"
+      }
+      %function_call = core.get %request["function_call"] default null
+      %forces_function = core.type_is %function_call type "object"
+      core.if %forces_function {
+        %forced_direct = core.get %function_call["name"] default ""
+        %forced_ref = core.get %function_call["function"] default %empty_map
+        %forced_name = core.get %forced_ref["name"] default %forced_direct
+        %forces_output = core.call intrinsic.eq(%forced_name, "__axOutput")
+        core.if %forces_output {
+          %contract = core.let "function"
+        }
+      }
+      core.if %offers_output {
+        %contract = core.let "function"
+      }
+      core.set %call["outputContract"] = %contract
+      core.set %call["reply"] = ""
+      core.set %call["accepted"] = false
+      core.set %recorder["pending"] = %call
+      core.set %recorder["responded"] = false
+      core.return
+    }
+  }
+
+  op ax.gen.semantic @model_call_respond_impl {
+    attr core_kind = "func"
+    attr emit_module = "gen"
+    attr private = true
+    tag "src/ax/dsp/modelCallRecorder.ts#ModelCallRecorder.respond"
+    type signature = "(json, json) -> void"
+    body @entry(%recorder: json, %response: json) {
+      // The model's reply as it wrote it: the first result's text and
+      // function calls, and the call's token usage.
+      %recording = core.type_is %recorder type "object"
+      core.if %recording {} else {
+        core.return
+      }
+      %call = core.get %recorder["pending"] default null
+      %pending = core.type_is %call type "object"
+      core.if %pending {} else {
+        core.return
+      }
+      core.set %recorder["responded"] = true
+      %content = core.get %response["content"] default ""
+      %has_content = core.type_is %content type "string"
+      core.if %has_content {} else {
+        %content = core.let ""
+      }
+      core.set %call["reply"] = %content
+      %empty_list = core.list
+      %empty_map = core.map
+      %raw_calls = core.get %response["function_calls"] default %empty_list
+      %calls = core.list
+      core.for %raw_call in %raw_calls {
+        %fn = core.get %raw_call["function"] default %empty_map
+        %direct_name = core.get %raw_call["name"] default ""
+        %name = core.get %fn["name"] default %direct_name
+        %named = core.call intrinsic.truthy(%name)
+        core.if %named {
+          %entry = core.map
+          %id = core.get %raw_call["id"] default ""
+          %has_id = core.call intrinsic.truthy(%id)
+          core.if %has_id {
+            core.set %entry["id"] = %id
+          }
+          core.set %entry["name"] = %name
+          %direct_params = core.get %raw_call["params"] default %empty_map
+          %params = core.get %fn["params"] default %direct_params
+          %params_text = core.call intrinsic.json.stringify(%params)
+          %params_copy = core.call intrinsic.json.parse(%params_text)
+          core.set %entry["arguments"] = %params_copy
+          core.append %calls, %entry
+        }
+      }
+      %call_count = core.call intrinsic.len(%calls)
+      %has_calls = core.call intrinsic.gt(%call_count, 0)
+      core.if %has_calls {
+        core.set %call["functionCalls"] = %calls
+      } else {
+        core.call intrinsic.map.delete(%call, "functionCalls")
+      }
+      %usage = core.get %response["usage"] default null
+      %has_usage = core.type_is %usage type "object"
+      core.if %has_usage {
+        %usage_text = core.call intrinsic.json.stringify(%usage)
+        %usage_copy = core.call intrinsic.json.parse(%usage_text)
+        core.set %call["usage"] = %usage_copy
+      }
+      core.return
+    }
+  }
+
+  op ax.gen.semantic @model_call_settle_impl {
+    attr core_kind = "func"
+    attr emit_module = "gen"
+    attr private = true
+    tag "src/ax/dsp/modelCallRecorder.ts#ModelCallRecorder.settle"
+    type signature = "(json, bool, string) -> void"
+    body @entry(%recorder: json, %accepted: bool, %correction: string) {
+      // Whether the reply was used, and the correction sent back when it was
+      // refused. A request that ended without a reply (a transport error, or
+      // a refusal the provider raised) is not a model call and is dropped.
+      %recording = core.type_is %recorder type "object"
+      core.if %recording {} else {
+        core.return
+      }
+      %call = core.get %recorder["pending"] default null
+      %pending = core.type_is %call type "object"
+      core.if %pending {} else {
+        core.return
+      }
+      %no_call = core.call intrinsic.none()
+      core.set %recorder["pending"] = %no_call
+      %responded = core.get %recorder["responded"] default false
+      core.if %responded {} else {
+        core.return
+      }
+      core.set %call["accepted"] = %accepted
+      %has_correction = core.call intrinsic.truthy(%correction)
+      core.if %has_correction {
+        core.set %call["correction"] = %correction
+      }
+      %empty_list = core.list
+      %calls = core.get %recorder["calls"] default %empty_list
+      core.append %calls, %call
+      core.set %recorder["calls"] = %calls
+      core.return
+    }
+  }
+
+  op ax.gen.semantic @model_call_settle_retry_impl {
+    attr core_kind = "func"
+    attr emit_module = "gen"
+    attr private = true
+    tag "src/ax/dsp/modelCallRecorder.ts#correctionText"
+    type signature = "(json, list<json>) -> void"
+    body @entry(%recorder: json, %retry_messages: list<json>) {
+      // A refused reply's correction is the last message of the retry.
+      %recording = core.type_is %recorder type "object"
+      core.if %recording {} else {
+        core.return
+      }
+      %count = core.call intrinsic.len(%retry_messages)
+      %last_index = core.call intrinsic.add(%count, -1)
+      %empty_map = core.map
+      %last = core.call intrinsic.list.get(%retry_messages, %last_index, %empty_map)
+      %content = core.get %last["content"] default ""
+      %text = core.let ""
+      %is_text = core.type_is %content type "string"
+      core.if %is_text {
+        %text = core.let %content
+      } else {
+        %is_parts = core.type_is %content type "list"
+        core.if %is_parts {
+          core.for %part in %content {
+            %part_is_map = core.type_is %part type "object"
+            core.if %part_is_map {
+              %part_text = core.get %part["text"] default ""
+              %joined = core.call intrinsic.add(%text, %part_text)
+              %text = core.let %joined
+            }
+          }
+        }
+      }
+      core.call @model_call_settle_impl(%recorder, false, %text)
+      core.return
+    }
+  }
+
+  op ax.gen.semantic @model_call_take_impl {
+    attr core_kind = "func"
+    attr emit_module = "gen"
+    attr private = true
+    tag "src/ax/dsp/modelCallRecorder.ts#ModelCallRecorder.take"
+    type signature = "(json) -> json"
+    body @entry(%recorder: json) {
+      // The calls so far, in order; a call still unsettled was not used.
+      %empty_list = core.list
+      %recording = core.type_is %recorder type "object"
+      core.if %recording {} else {
+        core.return %empty_list
+      }
+      core.call @model_call_settle_impl(%recorder, false, "")
+      %calls = core.get %recorder["calls"] default %empty_list
+      %fresh = core.list
+      core.set %recorder["calls"] = %fresh
+      core.return %calls
+    }
+  }
+
+  op ax.gen.semantic @program_turn_recording_begin {
+    attr core_kind = "func"
+    attr emit_module = "gen"
+    attr private = true
+    tag "src/ax/dsp/modelCallRecorder.ts#startProgramTurnRecording"
+    type signature = "(json, json, string, string) -> json"
+    body @entry(%base_options: json, %options: json, %fallback_stage: string, %component_prefix: string) {
+      // A program forward reports its own stage identity and, given
+      // onTurnRecord, records its own turns. Nothing to do when an enclosing
+      // agent records this forward's calls, or when there is neither a
+      // callback nor a stage to report.
+      %empty_map = core.map
+      %none = core.call intrinsic.none()
+      %opts = core.let %empty_map
+      %has_options = core.type_is %options type "object"
+      core.if %has_options {
+        %opts = core.call intrinsic.map.merge(%empty_map, %options)
+      }
+      %enclosed = core.get %opts["_ax_model_calls"] default null
+      %is_enclosed = core.call intrinsic.is_not_none(%enclosed)
+      core.if %is_enclosed {
+        core.return %none
+      }
+      %callback_snake = core.get %opts["on_turn_record"] default null
+      %callback = core.get %opts["onTurnRecord"] default %callback_snake
+      %has_callback = core.call intrinsic.is_not_none(%callback)
+      %base = core.let %empty_map
+      %has_base = core.type_is %base_options type "object"
+      core.if %has_base {
+        %base = core.let %base_options
+      }
+      %base_stage = core.get %base["stage"] default ""
+      %stage = core.get %opts["stage"] default %base_stage
+      %stage_is_text = core.type_is %stage type "string"
+      core.if %stage_is_text {} else {
+        %stage = core.let ""
+      }
+      %has_stage = core.call intrinsic.truthy(%stage)
+      %given_snake = core.get %opts["stage_identity"] default null
+      %given = core.get %opts["stageIdentity"] default %given_snake
+      %has_given = core.type_is %given type "object"
+      %wanted = core.call intrinsic.or(%has_callback, %has_stage)
+      %wanted = core.call intrinsic.or(%wanted, %has_given)
+      core.if %wanted {} else {
+        core.return %none
+      }
+      %identity = core.let %given
+      core.if %has_given {} else {
+        %stage_name = core.let %fallback_stage
+        core.if %has_stage {
+          %stage_name = core.let %stage
+        }
+        %identity = core.map
+        core.set %identity["agentId"] = "root"
+        core.set %identity["stage"] = %stage_name
+        %component_id = core.call intrinsic.string.format("{}.{}", %component_prefix, %stage_name)
+        core.set %identity["componentId"] = %component_id
+        core.set %identity["turn"] = 0
+        %context_snake = core.get %opts["usage_context"] default null
+        %context = core.get %opts["usageContext"] default %context_snake
+        %has_context = core.type_is %context type "object"
+        core.if %has_context {
+          %run_id = core.get %context["runId"] default null
+          %has_run_id = core.call intrinsic.is_not_none(%run_id)
+          core.if %has_run_id {
+            core.set %identity["runId"] = %run_id
+          }
+        }
+      }
+      core.set %opts["stageIdentity"] = %identity
+      core.set %opts["stage_identity"] = %identity
+      %recording = core.map
+      core.set %recording["options"] = %opts
+      core.if %has_callback {
+        %recorder = core.map
+        core.set %recorder["identity"] = %identity
+        %calls = core.list
+        core.set %recorder["calls"] = %calls
+        core.set %opts["_ax_model_calls"] = %recorder
+        core.set %recording["recorder"] = %recorder
+        %emit_options = core.map
+        core.set %emit_options["on_turn_record"] = %callback
+        core.set %recording["emit_options"] = %emit_options
+      }
+      core.return %recording
+    }
+  }
+
+  op ax.gen.semantic @program_turn_recording_flush {
+    attr core_kind = "func"
+    attr emit_module = "gen"
+    attr private = true
+    tag "src/ax/dsp/modelCallRecorder.ts#startProgramTurnRecording"
+    type signature = "(json) -> void throws"
+    body @entry(%recording: json) {
+      // Hands each recorded call to onTurnRecord, in call order, once the run
+      // has ended. An error from the callback ends the run.
+      %recorder = core.get %recording["recorder"] default null
+      %recording_calls = core.type_is %recorder type "object"
+      core.if %recording_calls {} else {
+        core.return
+      }
+      %calls = core.call @model_call_take_impl(%recorder)
+      %empty_map = core.map
+      %identity = core.get %recorder["identity"] default %empty_map
+      %emit_options = core.get %recording["emit_options"] default %empty_map
+      core.for %call in %calls {
+        %record = core.map
+        %record_identity = core.call intrinsic.map.merge(%identity, %empty_map)
+        core.set %record["identity"] = %record_identity
+        %record = core.call intrinsic.map.merge(%record, %call)
+        core.call intrinsic.agent.turn_record.emit(%emit_options, %record)
+      }
+      core.return
+    }
+  }
+
+  op ax.gen.semantic @reply_contract {
+    attr core_kind = "func"
+    attr emit_module = "gen"
+    attr emit_name = "_gen_reply_contract"
+    attr private = true
+    tag "src/ax/dsp/generate.ts#AxGen.getReplyContract"
+    type signature = "(AxGen) -> json"
+    body @entry(%gen: AxGen) {
+      // What a reply has to carry for an AxGen to accept it: its output
+      // fields, each with the title that labels it in a text reply.
+      %signature = core.get %gen["signature"]
+      %output_fields = core.get %signature["output_fields"]
+      %fields = core.list
+      core.for %field in %output_fields {
+        %name = core.get %field["name"] default ""
+        %derived_title = core.call intrinsic.string.title_from_camel(%name)
+        %title = core.get %field["title"] default %derived_title
+        %title_missing = core.call intrinsic.is_none(%title)
+        core.if %title_missing {
+          %title = core.let %derived_title
+        }
+        %optional_snake = core.get %field["is_optional"] default false
+        %optional = core.get %field["isOptional"] default %optional_snake
+        %entry = core.map
+        core.set %entry["name"] = %name
+        core.set %entry["title"] = %title
+        core.set %entry["isOptional"] = %optional
+        core.append %fields, %entry
+      }
+      %out = core.map
+      core.set %out["outputFields"] = %fields
+      core.return %out
+    }
+  }
+
   op ax.gen.semantic @parse_sample_outputs {
     attr core_kind = "func"
     attr emit_module = "gen"
@@ -486,38 +940,81 @@ module @ax.gen version "0.1" {
         %content = core.get %completion["content"] default ""
         %output = core.map
         %extracted = core.let false
-        core.if %text_contract {
-          // TS extractValues for the text contract.
-          %text_parsed = core.call @parse_text_contract_output_impl(%content, %output_fields, %strict_mode)
-          %output = core.get %text_parsed["values"]
-          %extracted = core.get %text_parsed["extracted"] default false
-        } else {
-          core.if %validate_exact_json {
-            // As in TS, a json_object answer that isn't one JSON object fails
-            // validation with this message, not the parser's.
-            %strict_parsed = core.let false
-            core.try {
-              %output = core.call @parse_output_impl(%content)
-              %strict_parsed = core.let true
-            } catch %strict_parse_error {
-            }
-            %strict_failed = core.call intrinsic.not(%strict_parsed)
-            core.if %strict_failed {
-              %strict_error = core.call intrinsic.error.validation("Structured output must be one JSON object with no prose or Markdown fences.")
-              core.raise %strict_error
-            }
-          } else {
-            %output = core.call @parse_output_fields_impl(%content, %output_fields)
-          }
-        }
-        core.if %validate_exact_json {
-          core.call @validate_exact_output_keys(%output_fields, %output, "output")
-        }
+        %finish_snake = core.get %completion["finish_reason"]
+        %finish = core.get %completion["finishReason"] default %finish_snake
+        %cut = core.call intrinsic.eq(%finish, "length")
         %validated = core.let %output
-        %not_extracted = core.call intrinsic.not(%extracted)
-        core.if %not_extracted {
-          %recovered = core.call @parse_json_string_fields(%output_fields, %output)
-          %validated = core.call @stream_json_validate_output_impl(%output_fields, %recovered)
+        core.try {
+          core.if %text_contract {
+            // TS extractValues for the text contract.
+            %text_parsed = core.call @parse_text_contract_output_impl(%content, %output_fields, %strict_mode)
+            %output = core.get %text_parsed["values"]
+            %extracted = core.get %text_parsed["extracted"] default false
+          } else {
+            core.if %validate_exact_json {
+              // As in TS, a json_object answer that isn't one JSON object fails
+              // validation with this message, not the parser's.
+              %strict_parsed = core.let false
+              core.try {
+                %output = core.call @parse_output_impl(%content)
+                %strict_parsed = core.let true
+              } catch %strict_parse_error {
+              }
+              %strict_failed = core.call intrinsic.not(%strict_parsed)
+              core.if %strict_failed {
+                %strict_error = core.call intrinsic.error.validation("Structured output must be one JSON object with no prose or Markdown fences.")
+                core.raise %strict_error
+              }
+            } else {
+              // TS parseStructuredFinal, and extractValues when the answer is
+              // not JSON (response/nonStreaming.ts). Text answers always
+              // follow extractValues, so a lone output field takes unlabelled
+              // text, as it does in a stream.
+              %json_parsed = core.let false
+              %json_value = core.call intrinsic.none()
+              core.try {
+                %json_value = core.call @parse_output_impl(%content)
+                %json_parsed = core.let true
+              } catch %json_error {
+              }
+              core.if %json_parsed {
+                %json_is_map = core.type_is %json_value type "object"
+                %json_not_map = core.call intrinsic.not(%json_is_map)
+                core.if %json_not_map {
+                  %shape_error = core.call intrinsic.error.validation("Structured output must be a JSON object matching the output fields.")
+                  core.raise %shape_error
+                }
+                %output = core.let %json_value
+              } else {
+                %structured_text = core.call @parse_text_contract_output_impl(%content, %output_fields, %strict_mode)
+                %output = core.get %structured_text["values"]
+                %extracted = core.get %structured_text["extracted"] default false
+              }
+            }
+          }
+          core.if %validate_exact_json {
+            core.call @validate_exact_output_keys(%output_fields, %output, "output")
+          }
+          %validated = core.let %output
+          %not_extracted = core.call intrinsic.not(%extracted)
+          core.if %not_extracted {
+            %recovered = core.call @parse_json_string_fields(%output_fields, %output)
+            %validated = core.call @stream_json_validate_output_impl(%output_fields, %recovered)
+          }
+        } catch %parse_error {
+          // As in TS, a sample the token limit cut off whose content does not
+          // parse fails as cut off, outside the validation retries, the same
+          // as one with no content; it is not corrected as a missing field.
+          // One that parses fails as cut off after its processors and
+          // assertions run.
+          core.if %cut {
+            %cut_message = core.call intrinsic.add("Max tokens reached before completion\nContent: ", %content)
+            %cut_error = core.call intrinsic.error.runtime(%cut_message)
+            %cut_bundle = core.map
+            core.set %cut_bundle["assertion_failure"] = %cut_error
+            core.return %cut_bundle
+          }
+          core.raise %parse_error
         }
         %decision_context = core.call @evidence_context_impl(%completion, %gen)
         %validated = core.call @evidence_decode_values_impl(%output_fields, %validated, %decision_context, "")
@@ -605,11 +1102,42 @@ module @ax.gen version "0.1" {
     }
   }
 
-  op ax.gen.semantic @forward {
+  op ax.gen.semantic @forward_recorded {
     attr core_kind = "method"
     attr effect = "throws"
     attr emit_module = "gen"
     attr emit_name = "_forward_impl"
+    tag "src/ax/dsp/generate.ts#AxGen.forward"
+    type signature = "(AxGen, AIClient, json, options?:json) -> json throws"
+    body @entry(%gen: AxGen, %client: AIClient, %values: json, %options: json) {
+      // A forward given onTurnRecord records its own model calls, unless an
+      // enclosing agent records them; the records go out once the run ends,
+      // whether it succeeded or failed.
+      %base_options = core.get %gen["options"]
+      %recording = core.call @program_turn_recording_begin(%base_options, %options, "gen", "gen")
+      %own = core.type_is %recording type "object"
+      core.if %own {} else {
+        %plain = core.call @forward(%gen, %client, %values, %options)
+        core.return %plain
+      }
+      %run_options = core.get %recording["options"]
+      %output = core.map
+      core.try {
+        %output = core.call @forward(%gen, %client, %values, %run_options)
+      } catch %forward_error {
+        core.call @program_turn_recording_flush(%recording)
+        core.raise %forward_error
+      }
+      core.call @program_turn_recording_flush(%recording)
+      core.return %output
+    }
+  }
+
+  op ax.gen.semantic @forward {
+    attr core_kind = "method"
+    attr effect = "throws"
+    attr emit_module = "gen"
+    attr emit_name = "_forward_run_impl"
     ref execute_tool = @execute_tool_call
     ref strip = @strip_internal_fields
     ref validate = @validate_output
@@ -618,6 +1146,8 @@ module @ax.gen version "0.1" {
     body @entry(%gen: AxGen, %client: AIClient, %values: json, %options: json) {
       %base_options = core.get %gen["options"]
       %runtime_options = core.call @merge_attributed_options(%base_options, %options)
+      %model_calls = core.call @model_call_recorder_impl(%runtime_options)
+      %prompt_override = core.call @prompt_override_impl(%runtime_options)
       core.call @apply_model_config_option_impl(%runtime_options, %base_options, %options)
       // TS forward reads its cachingFunction first: a stored output comes
       // back without a request, and an error from the read propagates. A
@@ -698,6 +1228,12 @@ module @ax.gen version "0.1" {
         }
         %message_index = core.call intrinsic.add(%message_index, 1)
       }
+      // The agent's append layout sends its own prompt: it already holds
+      // everything the first turn's render put in it.
+      %has_prompt_override = core.type_is %prompt_override type "list"
+      core.if %has_prompt_override {
+        %ordered_messages = core.let %prompt_override
+      }
       %output_fields = core.get %signature["output_fields"]
       %output_fields = core.call @date_parse_fields_impl(%output_fields, %base_options, %options)
       %validation_feedback_snake = core.get %runtime_options["validation_feedback"] default ""
@@ -761,9 +1297,11 @@ module @ax.gen version "0.1" {
         %request_messages = core.call @settle_failed_attempts_impl(%messages, %failed_messages, false)
         %request = core.call @build_gen_chat_request(%gen, %request_messages, %runtime_options, %selection, %step)
         %response = core.map
+        core.call @model_call_begin_impl(%model_calls, %request)
         core.try {
           %completed = core.call intrinsic.ai.complete_once(%client, %request, %runtime_options)
           %response = core.let %completed
+          core.call @model_call_respond_impl(%model_calls, %completed)
         } catch %completion_error {
           %aborted = core.call intrinsic.exception.is_aborted(%completion_error)
           core.if %aborted {
@@ -855,6 +1393,7 @@ module @ax.gen version "0.1" {
                 %structured_public = core.call @with_output_thought_impl(%structured_stripped, %thought_field, %thought_prefix, %structured_thought)
                 core.call intrinsic.axgen.memory_cleanup_corrections(%gen)
                 %structured_done = core.let %structured_public
+                core.call @model_call_settle_impl(%model_calls, true, "")
               }
             } catch %structured_validation_error {
               %refusal_message = core.call intrinsic.exception.message(%structured_validation_error)
@@ -873,6 +1412,7 @@ module @ax.gen version "0.1" {
               // before it.
               %structured_retry_messages = core.call @append_structured_output_retry_messages_impl(%failed_messages, %response, %structured_call, %structured_validation_error, %structured_stage)
               %failed_messages = core.let %structured_retry_messages
+              core.call @model_call_settle_retry_impl(%model_calls, %structured_retry_messages)
               core.call intrinsic.axgen.memory_add_correction(%gen, %response, %structured_validation_error)
               core.continue
             }
@@ -897,6 +1437,7 @@ module @ax.gen version "0.1" {
           %failed_messages = core.list
           %updated_messages = core.call @append_tool_call_messages_impl(%messages, %response, %calls)
           %messages = core.let %updated_messages
+          core.call @model_call_settle_impl(%model_calls, true, "")
           %tool_messages = core.call @run_tool_calls_impl(%gen, %functions, %messages, %calls, %runtime_options)
           %messages = core.let %tool_messages
           %continue_after_tools = core.call @should_continue_steps(%gen, %calls)
@@ -935,6 +1476,11 @@ module @ax.gen version "0.1" {
             core.if %refusal { core.raise %validation_error }
             %retries_exhausted = core.call intrinsic.gte(%attempt, %validation_retries)
             core.if %retries_exhausted {
+              // The last refused reply is settled before the forward fails:
+              // a port may record through a copy of the options, which no
+              // later call of the recorder would see. No retry follows, so
+              // it carries no correction.
+              core.call @model_call_settle_impl(%model_calls, false, "")
               %output_text = core.call @attempt_output_impl(%response)
               %validation_exhausted = core.call @unable_to_fix_impl(%validation_error, %output_text)
               core.raise %validation_exhausted
@@ -953,12 +1499,18 @@ module @ax.gen version "0.1" {
             }
             %retry_messages = core.call @append_assertion_retry_messages(%failed_messages, %response, %validation_error)
             %failed_messages = core.let %retry_messages
+            core.call @model_call_settle_retry_impl(%model_calls, %retry_messages)
             core.call intrinsic.axgen.memory_add_correction(%gen, %response, %validation_error)
             core.continue
           }
+          // A forward that fails here ends with its reply refused. It is
+          // settled now, not by the recorder's next call: a retry of the
+          // stage (the agent's cut-off retry) may record through a copy of
+          // the options, which would not see this call pending.
           %assertion_failure = core.get %parsed_bundle["assertion_failure"]
           %assertion_failed = core.call intrinsic.is_not_none(%assertion_failure)
           core.if %assertion_failed {
+            core.call @model_call_settle_impl(%model_calls, false, "")
             %assertion_fatal = core.call @generate_failed_impl(%assertion_failure)
             core.raise %assertion_fatal
           }
@@ -967,6 +1519,7 @@ module @ax.gen version "0.1" {
           %length_failure = core.call @max_tokens_error_impl(%response)
           %length_failed = core.call intrinsic.is_not_none(%length_failure)
           core.if %length_failed {
+            core.call @model_call_settle_impl(%model_calls, false, "")
             %length_fatal = core.call @generate_failed_impl(%length_failure)
             core.raise %length_fatal
           }
@@ -979,6 +1532,7 @@ module @ax.gen version "0.1" {
             // answer and the run takes another step; the answer is replaced
             // and the thought joins across steps. The failed attempts before
             // the answer are dropped.
+            core.call @model_call_settle_impl(%model_calls, true, "")
             %settled_for_feedback = core.call @settle_failed_attempts_impl(%messages, %failed_messages, %memory_cleanup)
             %messages = core.let %settled_for_feedback
             %failed_messages = core.list
@@ -1010,6 +1564,7 @@ module @ax.gen version "0.1" {
           %control_pending = core.call intrinsic.ai.control_pending_count(%client)
           %steered = core.call intrinsic.gt(%control_pending, 0)
           core.if %steered {
+            core.call @model_call_settle_impl(%model_calls, true, "")
             %settled_for_steer = core.call @settle_failed_attempts_impl(%messages, %failed_messages, %memory_cleanup)
             %messages = core.let %settled_for_steer
             %failed_messages = core.list
@@ -1033,6 +1588,7 @@ module @ax.gen version "0.1" {
           %selected_index = core.call @select_sample_index(%structured_samples, %runtime_options)
           %empty_public = core.map
           %public_output = core.call intrinsic.list.get(%public_outputs, %selected_index, %empty_public)
+          core.call @model_call_settle_impl(%model_calls, true, "")
           core.call intrinsic.axgen.memory_cleanup_corrections(%gen)
           // As in TS, the picked answer's audio outputs are rendered, and the
           // trace and the cache get the rendered output.
@@ -1921,11 +2477,40 @@ module @ax.gen version "0.1" {
     }
   }
 
-  op ax.gen.semantic @streaming_forward {
+  op ax.gen.semantic @streaming_forward_recorded {
     attr core_kind = "method"
     attr effect = "throws"
     attr emit_module = "gen"
     attr emit_name = "_streaming_forward_impl"
+    tag "src/ax/dsp/generate.ts#AxGen.streamingForward"
+    type signature = "(AxGen, AIClient, json, json, json) -> json throws"
+    body @entry(%gen: AxGen, %client: AIClient, %values: json, %options: json, %sink: json) {
+      // As forward: the records go out once the stream has ended.
+      %base_options = core.get %gen["options"]
+      %recording = core.call @program_turn_recording_begin(%base_options, %options, "gen", "gen")
+      %own = core.type_is %recording type "object"
+      core.if %own {} else {
+        %plain = core.call @streaming_forward(%gen, %client, %values, %options, %sink)
+        core.return %plain
+      }
+      %run_options = core.get %recording["options"]
+      %output = core.map
+      core.try {
+        %output = core.call @streaming_forward(%gen, %client, %values, %run_options, %sink)
+      } catch %forward_error {
+        core.call @program_turn_recording_flush(%recording)
+        core.raise %forward_error
+      }
+      core.call @program_turn_recording_flush(%recording)
+      core.return %output
+    }
+  }
+
+  op ax.gen.semantic @streaming_forward {
+    attr core_kind = "method"
+    attr effect = "throws"
+    attr emit_module = "gen"
+    attr emit_name = "_streaming_forward_run_impl"
     tag "src/ax/dsp/generate.ts"
     type signature = "(AxGen, AIClient, json, json, json) -> json throws"
     body @entry(%gen: AxGen, %client: AIClient, %values: json, %options: json, %sink: json) {
@@ -1937,6 +2522,8 @@ module @ax.gen version "0.1" {
       // carries the thought so far.
       %base_options = core.get %gen["options"]
       %runtime_options = core.call @merge_attributed_options(%base_options, %options)
+      %model_calls = core.call @model_call_recorder_impl(%runtime_options)
+      %prompt_override = core.call @prompt_override_impl(%runtime_options)
       core.call @apply_model_config_option_impl(%runtime_options, %base_options, %options)
       core.set %runtime_options["stream"] = true
       // TS streamingForward reads its cachingFunction first and ignores an
@@ -2012,6 +2599,12 @@ module @ax.gen version "0.1" {
           core.append %ordered_messages, %message
         }
         %message_index = core.call intrinsic.add(%message_index, 1)
+      }
+      // The agent's append layout sends its own prompt: it already holds
+      // everything the first turn's render put in it.
+      %has_prompt_override = core.type_is %prompt_override type "list"
+      core.if %has_prompt_override {
+        %ordered_messages = core.let %prompt_override
       }
       %output_fields = core.get %signature["output_fields"]
       %output_fields = core.call @date_parse_fields_impl(%output_fields, %base_options, %options)
@@ -2190,6 +2783,7 @@ module @ax.gen version "0.1" {
             %outcome = core.map
             %structured_call = core.call intrinsic.none()
             %structured_stage = core.let "validation"
+            core.call @model_call_begin_impl(%model_calls, %request)
             core.try {
               %handle = core.call intrinsic.ai.stream_open(%client, %request, %runtime_options)
               core.loop {
@@ -2341,6 +2935,7 @@ module @ax.gen version "0.1" {
               %stage = core.let "validation"
               core.call intrinsic.axgen.memory_add_response(%gen, %request, %response)
               core.call intrinsic.axgen.record_chat_log(%gen, %request, %response)
+              core.call @model_call_respond_impl(%model_calls, %response)
               %recorded = core.let true
               %calls = core.call @response_function_calls_impl(%response)
               %response_call_count = core.call intrinsic.len(%calls)
@@ -2478,6 +3073,15 @@ module @ax.gen version "0.1" {
               }
               %retries_exhausted = core.call intrinsic.gte(%attempt, %validation_retries)
               core.if %retries_exhausted {
+                // The last refused reply is recorded and settled before the
+                // forward fails, as in forward; it carries no correction.
+                %exhausted_unrecorded = core.call intrinsic.not(%recorded)
+                core.if %exhausted_unrecorded {
+                  %exhausted_folded = core.call @fold_chat_response_stream(%events)
+                  %exhausted_response = core.call @chat_response_to_completion(%exhausted_folded)
+                  core.call @model_call_respond_impl(%model_calls, %exhausted_response)
+                }
+                core.call @model_call_settle_impl(%model_calls, false, "")
                 // As in TS, an exhausted streaming assertion surfaces as it is;
                 // other exhausted retries are "Unable to fix" failures.
                 %streaming_assertion = core.let false
@@ -2507,6 +3111,7 @@ module @ax.gen version "0.1" {
                 %response = core.call @chat_response_to_completion(%partial_folded)
                 core.call intrinsic.axgen.memory_add_response(%gen, %request, %response)
                 core.call intrinsic.axgen.record_chat_log(%gen, %request, %response)
+                core.call @model_call_respond_impl(%model_calls, %response)
               }
               %structured_retry = core.call intrinsic.eq(%stage, "structured")
               core.if %structured_retry {
@@ -2516,6 +3121,7 @@ module @ax.gen version "0.1" {
                 %retry_messages = core.call @append_assertion_retry_messages(%messages, %response, %attempt_error)
                 %messages = core.let %retry_messages
               }
+              core.call @model_call_settle_retry_impl(%model_calls, %messages)
               core.call intrinsic.axgen.memory_add_correction(%gen, %response, %attempt_error)
               core.continue
             }
@@ -2527,6 +3133,7 @@ module @ax.gen version "0.1" {
               %tool_calls = core.get %outcome["calls"] default %empty_calls
               %updated_messages = core.call @append_tool_call_messages_impl(%messages, %response, %tool_calls)
               %messages = core.let %updated_messages
+              core.call @model_call_settle_impl(%model_calls, true, "")
               %tool_messages = core.call @run_tool_calls_impl(%gen, %functions, %messages, %tool_calls, %runtime_options)
               %messages = core.let %tool_messages
               %continue_after_tools = core.call @should_continue_steps(%gen, %tool_calls)
@@ -2545,6 +3152,7 @@ module @ax.gen version "0.1" {
             core.if %is_feedback {
               // Field processor feedback goes back to the model as user
               // messages after its answer, and the run takes another step.
+              core.call @model_call_settle_impl(%model_calls, true, "")
               %assistant_content = core.get %response["content"] default ""
               %assistant_message = core.map
               core.set %assistant_message["role"] = "assistant"
@@ -2567,6 +3175,7 @@ module @ax.gen version "0.1" {
             %control_pending = core.call intrinsic.ai.control_pending_count(%client)
             %steered = core.call intrinsic.gt(%control_pending, 0)
             core.if %steered {
+              core.call @model_call_settle_impl(%model_calls, true, "")
               %steered_content = core.get %response["content"] default ""
               %steered_message = core.map
               core.set %steered_message["role"] = "assistant"
@@ -2575,6 +3184,7 @@ module @ax.gen version "0.1" {
               %next_step = core.let true
               core.break
             }
+            core.call @model_call_settle_impl(%model_calls, true, "")
             %final_output = core.call @stream_result_impl(%run, %runtime_options)
             core.call intrinsic.axgen.memory_cleanup_corrections(%gen)
             core.call @record_trace(%gen, %values, %final_output, "ok")
@@ -3419,8 +4029,9 @@ module @ax.gen version "0.1" {
       // @parse_sample_outputs for an answer without tool calls. As in TS, a
       // sample with no content is not parsed, so one the token limit cut off
       // fails as cut off, outside the validation retries, not as a missing
-      // field. TS takes the samples in order, so the ones before it are
-      // parsed first and their failures come first.
+      // field; @parse_sample_outputs does the same for a cut-off sample whose
+      // content does not parse. TS takes the samples in order, so the ones
+      // before it are parsed first and their failures come first.
       %empty_results = core.list
       %completions = core.get %response["results"] default %empty_results
       %completion_count = core.call intrinsic.len(%completions)
