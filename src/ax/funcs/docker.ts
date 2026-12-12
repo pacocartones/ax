@@ -290,6 +290,9 @@ export class AxDockerSession {
     const response = await this.fetchDockerAPI(`/containers/json?all=${all}`, {
       method: 'GET',
     });
+    if (!response.ok) {
+      throw new Error(`Failed to list containers: ${response.statusText}`);
+    }
     return response.json() as Promise<AxDockerContainer[]>;
   }
 
