@@ -1,5 +1,27 @@
 # Changelog
 
+## [25.6.5](https://github.com/ax-llm/ax/compare/25.6.4...25.6.5) (2026-12-11)
+
+### Bug Fixes
+
+* **azure-openai:** move the default model to gpt-5.4-mini ([#999](https://github.com/ax-llm/ax/issues/999)) ([5045dbd](https://github.com/ax-llm/ax/commit/5045dbd5f6d72697a1460f60a392c4642686692b))
+
+## [25.6.4](https://github.com/ax-llm/ax/compare/25.6.3...25.6.4) (2026-12-11)
+
+### Bug Fixes
+
+* **openai:** move retired gpt-5 defaults to gpt-5.4 ([#995](https://github.com/ax-llm/ax/issues/995)) ([34d9911](https://github.com/ax-llm/ax/commit/34d9911e937e23abbc57548e67d3ae51b2e704ba))
+
+## [25.6.3](https://github.com/ax-llm/ax/compare/25.6.2...25.6.3) (2026-12-11)
+
+### Features
+
+* **skills:** add a train skill to the generated packages ([#993](https://github.com/ax-llm/ax/issues/993)) ([bc73a79](https://github.com/ax-llm/ax/commit/bc73a7993f4754673168c30a6f4ed5247a520cb7))
+
+### Bug Fixes
+
+* **funcs:** strip Docker stream frame headers from command output and logs ([#991](https://github.com/ax-llm/ax/issues/991)) ([85adf59](https://github.com/ax-llm/ax/commit/85adf5931c3e099b067351010dc8e9999e674b32))
+
 ## [25.6.2](https://github.com/ax-llm/ax/compare/25.6.1...25.6.2) (2026-12-11)
 
 ### Bug Fixes

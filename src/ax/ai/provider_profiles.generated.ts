@@ -15,7 +15,7 @@ export const axAIProviderProfiles = {
       "required": true
     },
     "defaults": {
-      "model": "gpt-5-mini",
+      "model": "gpt-5.4-mini",
       "embedModel": "text-embedding-3-small"
     },
     "capabilities": {
@@ -162,9 +162,10 @@ export const axAIProviderProfiles = {
       }
     ],
     "sources": [
-      "https://platform.openai.com/docs/api-reference/chat"
+      "https://platform.openai.com/docs/api-reference/chat",
+      "https://platform.openai.com/docs/deprecations"
     ],
-    "reviewedAt": "2026-09-23",
+    "reviewedAt": "2026-12-11",
     "request": {
       "serviceTierMap": {
         "auto": "auto",
@@ -235,7 +236,7 @@ export const axAIProviderProfiles = {
       "required": true
     },
     "defaults": {
-      "model": "gpt-5-mini",
+      "model": "gpt-5.4-mini",
       "embedModel": "text-embedding-3-small"
     },
     "capabilities": {
@@ -367,9 +368,10 @@ export const axAIProviderProfiles = {
       }
     ],
     "sources": [
-      "https://platform.openai.com/docs/api-reference/responses"
+      "https://platform.openai.com/docs/api-reference/responses",
+      "https://platform.openai.com/docs/deprecations"
     ],
-    "reviewedAt": "2026-09-23",
+    "reviewedAt": "2026-12-11",
     "request": {
       "serviceTierMap": {
         "auto": "auto",
@@ -641,7 +643,7 @@ export const axAIProviderProfiles = {
       "required": true
     },
     "defaults": {
-      "model": "gpt-5-mini",
+      "model": "gpt-5.4-mini",
       "embedModel": "text-embedding-3-small"
     },
     "capabilities": {
@@ -711,9 +713,10 @@ export const axAIProviderProfiles = {
     "modelRules": [],
     "sources": [
       "https://learn.microsoft.com/en-us/azure/ai-services/openai/reference",
-      "https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/priority-processing"
+      "https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/priority-processing",
+      "https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule"
     ],
-    "reviewedAt": "2026-08-17",
+    "reviewedAt": "2026-12-11",
     "request": {
       "serviceTierMap": {
         "auto": "auto",

@@ -1,7 +1,7 @@
 ---
 name: "ax-go-llm"
 description: "Use when writing Go code with `github.com/ax-llm/ax/packages/go` for using the generated Ax package, factory functions, package docs, examples, and API reference."
-version: "25.6.2"
+version: "25.6.5"
 ---
 # Ax For Go
 
@@ -27,6 +27,7 @@ Use this entry point when working with `github.com/ax-llm/ax/packages/go`. Read 
 | Pareto optimization and prompt evolution | [Ax GEPA](references/ax-go-gepa.md) |
 | evolving context playbooks | [Ax Playbook](references/ax-go-playbook.md) |
 | candidate improvement and evaluation feedback | [Ax Refinement Patterns](references/ax-go-refine.md) |
+| training the model behind a program | [Ax Training](references/ax-go-train.md) |
 
 For an agent with persistent recall, read the agent and memory guides. For a provider-backed workflow, read the AI, generation, and flow guides.
 
