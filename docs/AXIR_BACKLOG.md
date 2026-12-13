@@ -1781,3 +1781,23 @@ No entries.
   - Completed at: 2026-12-08
   - Completed by: `working-tree`
   - Verification: `The TypeScript-derived Gemini chat and streaming fixtures passed in Python, Java, C++, Go, and Rust on the current main branch. Cases cover implicit and explicit candidate IDs, multipart text, and a streaming frame for only the later candidate.`
+- `axir-2026-12-11-reject-legacy-mcp-sse-connect-when-the-stream-ends-early` [axmcp] Reject legacy MCP SSE connect when the stream ends early
+  - Status: done
+  - Source PR: #1001
+  - Source commit: `f500ad495b11ffeaa03823eef025f7b038f7ccec`
+  - TS paths: `src/ax/mcp/transports/sseTransport.ts`, `src/ax/mcp/transports/sseTransport.test.ts`
+  - Impact: The TypeScript AxMCPHTTPSSETransport.connect() now rejects when the legacy HTTP+SSE stream ends or fails before the endpoint event, instead of never settling. The generated Python, Java, C++, Go, and Rust packages have no legacy HTTP+SSE transport, only Streamable HTTP, so no port change is expected.
+  - Suggested AxIR work: Add or update the TS-derived conformance fixture.; Update AxIR/Core or descriptor data to match the portable TS behavior.; Run npm run axir:conformance:check and npm run test:axir.
+  - Completed at: 2026-12-13
+  - Completed by: `working-tree`
+  - Verification: `No port change needed: the Python, Java, C++, Go and Rust packages have no legacy HTTP+SSE transport (only Streamable HTTP, which already rejects a stream that ends before the endpoint event). TypeScript checked with sseTransport.test.ts and a real local HTTP server: connect() now rejects instead of hanging, and a later startListening() opens a new stream.`
+- `axir-2026-12-12-keep-an-mcp-websocket-close-with-no-listener-from-rejecting-unha` [axmcp] Keep an MCP WebSocket close with no listener from rejecting unhandled
+  - Status: done
+  - Source PR: #1005
+  - Source commit: `dedfa35bf33654467956bbd30d793e9ff535621a`
+  - TS paths: `src/ax/mcp/transports/webSocketTransport.ts`, `src/ax/mcp/transports/webSocketTransport.test.ts`
+  - Impact: The TypeScript AxMCPWebSocketTransport no longer ends a Node process with an unhandled rejection when a socket closes and nothing listens (a client that only sends requests, or a failed connect); startListening() callers still see the rejection. A frame that is not MCP JSON-RPC (unreadable binary data, invalid JSON, a non-object message, or a batch the negotiated version does not allow) now ends the connection and rejects pending requests and the listening handle with that error, instead of throwing where nothing catches it. The generated Python, Java, C++, Go and Rust WebSocket transports already end the connection on unreadable frames and disallowed batches, and report a close without a listener only through their lifecycle handler, so no port change is expected.
+  - Suggested AxIR work: Add or update the TS-derived conformance fixture.; Update AxIR/Core or descriptor data to match the portable TS behavior.; Run npm run axir:conformance:check and npm run test:axir.
+  - Completed at: 2026-12-13
+  - Completed by: `working-tree`
+  - Verification: `No port change needed: the Python, Java, C++, Go and Rust MCP WebSocket transports end the connection on unreadable frames and disallowed batches, and a close with no listener only reaches their lifecycle handler. TypeScript checked with webSocketTransport.test.ts and a real ws server on Node 26: main crashed the process on a server close with no listener; the fix survives it, and a non-JSON frame rejects the request and reconnects on the next send.`

@@ -6,119 +6,119 @@
       "type": "archive",
       "description": "Use when writing Rust code with `axllm` for using the generated Ax package, factory functions, package docs, examples, and API reference.",
       "url": "ax-rust-llm/skill.tar.gz",
-      "digest": "sha256:adf84d50c6735a59544542a2ca001bf959952698f03d7ca29e60f9e0f0608f3f"
+      "digest": "sha256:c16ec6b5d21fc8ef18e451342b753080467d5d382521244387064fa54f8a0a8b"
     },
     {
       "name": "ax-rust-ai",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for named deployment profiles, generic provider clients, model selection, OpenAI-compatible calls, Responses, Gemini, Anthropic, routers, and balancers.",
       "url": "ax-rust-ai/SKILL.md",
-      "digest": "sha256:27ce08479e7de8a72afd727b1b253f1b39606af41f6aad71c7f3f44ee734d0ef"
+      "digest": "sha256:1905058ef6d39002d5a08f4ec72101edcd4aae0c58d203ff24dea74cb1bb7d32"
     },
     {
       "name": "ax-rust-typesafe",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for Typesafe Jev image inputs, boolean/class/rubric score/box signatures, decision evidence and provenance, native Noul/Choice/Score/Box, structured criteria and hybrid generation.",
       "url": "ax-rust-typesafe/SKILL.md",
-      "digest": "sha256:737f155da4c61b90f7b435ffbcc6c0d073c1c1959491cefabe6652b6595d1152"
+      "digest": "sha256:dbcb78c6a9042a1cda934613eda436f2ff2ec7667ae62c08299d72243295d13a"
     },
     {
       "name": "ax-rust-audio",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for audio input/output, OpenAI Responses audio mapping, realtime event folding, and generated package audio examples.",
       "url": "ax-rust-audio/SKILL.md",
-      "digest": "sha256:6a5005525379228166f866b8c9f46068ee0eb950c21989ab08b77bf899c35185"
+      "digest": "sha256:ebc69d36d0e38bbfb4a0d726408aa8f18221e141c4f745e4e76de937462f9faf"
     },
     {
       "name": "ax-rust-signature",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for string signatures, field descriptors, JSON schema output, validation, and typed tool argument shapes.",
       "url": "ax-rust-signature/SKILL.md",
-      "digest": "sha256:ec0b40bd2bf308842115ba7de520daa801303f0945b50e589bba97a5267ddeed"
+      "digest": "sha256:ff46146adcfd0ab18ca6d8940ff82e3d2d36d8690c924f25b7fbb44126cef2f5"
     },
     {
       "name": "ax-rust-gen",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for AxGen programs, forward calls, indexed multi-sampling, result pickers, streaming, tools, assertions, traces, usage, and output parsing.",
       "url": "ax-rust-gen/SKILL.md",
-      "digest": "sha256:5a3a516c5dfc8b808d685672f6926d9995e443509f8bac3215f15b8d4ef43166"
+      "digest": "sha256:1f0ddb4cddb4eba8a0b3cdfe1c43413aefc50ede26e2a8169337a5a843f50e68"
     },
     {
       "name": "ax-rust-flow",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for flows, nodes, program graphs, nested programs, dynamic options, caching, and optimizer components.",
       "url": "ax-rust-flow/SKILL.md",
-      "digest": "sha256:2f4a6eed8c2cda7335b5298dc229a05ef68f838926960e5fb80335f33b46d7b9"
+      "digest": "sha256:e98ea0f009e151d62555059e5eeb5c209128f80139ce6ce6d82c5eec6ab638ec"
     },
     {
       "name": "ax-rust-agent",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for agents, child delegation, tools, MCP, citations, persistent playbook learning, stage instructions, runtime state, final typed responses, and direct-respond executor skipping.",
       "url": "ax-rust-agent/SKILL.md",
-      "digest": "sha256:d49269da01f316c81da42556a12557c819384b5cd589de49885b4d8e86530649"
+      "digest": "sha256:503e63b66048547817bd1c5d151506d60cb27a526f50af7f7e9016c3786b34d8"
     },
     {
       "name": "ax-rust-agent-rlm",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for RLM executor loops, AxCodeRuntime sessions, runtime envelopes, process runtimes, and optional runtime profiles.",
       "url": "ax-rust-agent-rlm/SKILL.md",
-      "digest": "sha256:0a3b5bb5ff2fb45346970eecafc3bf371ede1c5e99efd81e2e3ecdc5dc2683ad"
+      "digest": "sha256:ef0aff8ac171f38c8631feab630d2cd8dd03364f9f1e1d8d94913644b3bc5282"
     },
     {
       "name": "ax-rust-agent-memory-skills",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for agent memory, recall callbacks, dynamic skill discovery, loaded-skill state, and used-skill tracking.",
       "url": "ax-rust-agent-memory-skills/SKILL.md",
-      "digest": "sha256:3062026346fa69fb1ef1956d7dd0d7071519a2e2079f314489c27ce62ad4c3d6"
+      "digest": "sha256:2a90b08d7e11ad311e906c635d17b490fd31517b59ac0635bdade2623c94b8da"
     },
     {
       "name": "ax-rust-agent-observability",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for agent tracing, centralized and multi-tenant usage accounting, action logs, runtime diagnostics, replay, and production debugging.",
       "url": "ax-rust-agent-observability/SKILL.md",
-      "digest": "sha256:68def24d6449eb2803adde0fcb0b2900d755ffcf24fcc8dcd15c26df3b311def"
+      "digest": "sha256:689580c853c0cceffa601db380c4e60f29a6a0e053059ea280518690aa3435d8"
     },
     {
       "name": "ax-rust-agent-optimize",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for agent optimization, verified agent-playbook evolution, evaluators, judges, optimizer artifacts, BootstrapFewShot, and GEPA.",
       "url": "ax-rust-agent-optimize/SKILL.md",
-      "digest": "sha256:ffd3d6b02e439bedd73f0710c7ed4a4dec98d81666b3ce96be0bad4d8b9ced6d"
+      "digest": "sha256:48e59de51eca917402e3fcc37c38c2ac57e2668d03c4a6b4bcfac6937c383f5c"
     },
     {
       "name": "ax-rust-agent-context",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for deciding between context maps, trajectory context policy, offline optimization (ACE/GEPA), and memory recall for long-context agents.",
       "url": "ax-rust-agent-context/SKILL.md",
-      "digest": "sha256:1ff838dcfd8794eb33446f47ec2f6a437e4c14a4da55ff20b5f023c41419631b"
+      "digest": "sha256:d19ddc874c91edf48051e00cb1b07c4f60777dc0dfd94b676e4a27323d759277"
     },
     {
       "name": "ax-rust-gepa",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for GEPA, Pareto tradeoffs, reflection clients, metric budgets, optimizer state, and artifacts.",
       "url": "ax-rust-gepa/SKILL.md",
-      "digest": "sha256:7abb470e8a1ae8f0dcd6e1eb5f6dd39317f92cb98d93982693add3ebdf5e9992"
+      "digest": "sha256:13bbdf61b3fbb84e1064fa19de35d2aed71d9de3373bdef1f878c428424bad23"
     },
     {
       "name": "ax-rust-refine",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for reward-scored generation, iterative candidate improvement, evaluator feedback, and optimizer-backed refinement patterns.",
       "url": "ax-rust-refine/SKILL.md",
-      "digest": "sha256:1f7e4562a34a7f4737daf3abb0e4e0c1444de2deee36734fe8fbed89b8fc8902"
+      "digest": "sha256:48ebe3220e0ea3ed663b99bca821b33d716461e3a74852e67bfffbbac98610fd"
     },
     {
       "name": "ax-rust-playbook",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for the playbook() context-engineering surface, agent-bound verified evolution, run-end learning, online updates, and rendering a playbook into a program.",
       "url": "ax-rust-playbook/SKILL.md",
-      "digest": "sha256:bfdb7961850372dca4524aef7defff201968e9c703de0b4ed4ddcb1568f8e3e9"
+      "digest": "sha256:763ec712ada1e6e866ee715f7c8e641f13807247f8d96c73e2583ca3f50f18f2"
     },
     {
       "name": "ax-rust-train",
       "type": "skill-md",
       "description": "Use when writing Rust code with `axllm` for training or fine-tuning the model behind an agent, AxGen or AxFlow: turn records, reply contracts, step servers, the Python axllm.train package, GRPO and SFT, Tinker (including its free tier), TRL and verl.",
       "url": "ax-rust-train/SKILL.md",
-      "digest": "sha256:517d1209ef78637d130a93483ad98418687a0578e28ce91ff5b394b7292d4eb1"
+      "digest": "sha256:4589160ce72542349cd9ffb2404c7c58996726d29eb5f4be43da57d28a7cbe12"
     }
   ]
 }
