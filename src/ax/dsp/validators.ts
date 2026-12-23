@@ -1,4 +1,3 @@
-import { compilePattern } from '../util/pattern.js';
 import {
   createInvalidURLError,
   createNumberConstraintError,
@@ -63,7 +62,7 @@ export function validateStringConstraints(
 
   // Validate pattern
   if (type.pattern !== undefined) {
-    const regex = compilePattern(type.pattern);
+    const regex = new RegExp(type.pattern);
     if (!regex.test(value)) {
       throw createStringConstraintError(field, value, 'pattern', type.pattern);
     }
