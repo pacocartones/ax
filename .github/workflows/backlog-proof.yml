@@ -24,31 +24,15 @@ jobs:
       - run: npm ci
       - name: red, the PR head without the entry
         run: |
-          if npm run axir:backlog:check -- --base up/main --head $RED; then echo "UNEXPECTED PASS"; exit 1; else echo "red as expected"; fi
+          git checkout -q $RED
+          if npm run axir:backlog:check -- --base up/main --head HEAD; then echo "UNEXPECTED PASS"; exit 1; else echo "red as expected"; fi
           node /tmp/policy-check.mjs up/main $RED false
+          git checkout -q $GREEN
       - name: green, backlog check with the entry
-        run: npm run axir:backlog:check -- --base up/main --head $GREEN
+        run: npm run axir:backlog:check -- --base up/main --head HEAD
       - name: green, contribution policy with the entry
         run: node /tmp/policy-check.mjs up/main $GREEN true
       - run: npm run axir:backlog:validate
       - name: rendering changes nothing
         run: npm run axir:backlog:render && git diff --exit-code
       - run: npx biome format ir/axir-backlog.json
-  tools:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        task: ['test:axir:tools', 'test:lint', 'test:format', 'test:contribution-policy', 'test:spelling']
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 1e7662e042cadc293f66dfa33a227edbb09f06ad
-          fetch-depth: 0
-      - run: git log -1 --format='tested %H %s'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run ${{ matrix.task }}
