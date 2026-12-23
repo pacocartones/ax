@@ -1,0 +1,54 @@
+name: backlog-proof
+# Fork-only proof. Never sent upstream.
+on:
+  push:
+    branches: [proof/ax-UP1-backlog]
+permissions:
+  contents: read
+env:
+  RED: 9e2a3d1abb2e2fd86e890041494b5ea0b6425893
+  GREEN: 1e7662e042cadc293f66dfa33a227edbb09f06ad
+jobs:
+  backlog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: cp fork-policy-check.mjs /tmp/policy-check.mjs && git checkout -q $GREEN && git log -1 --format='tested %H %s'
+      - run: git remote add up https://github.com/ax-llm/ax.git && git fetch -q up main && git log -1 --format='upstream main %H' up/main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: red, the PR head without the entry
+        run: |
+          if npm run axir:backlog:check -- --base up/main --head $RED; then echo "UNEXPECTED PASS"; exit 1; else echo "red as expected"; fi
+          node /tmp/policy-check.mjs up/main $RED false
+      - name: green, backlog check with the entry
+        run: npm run axir:backlog:check -- --base up/main --head $GREEN
+      - name: green, contribution policy with the entry
+        run: node /tmp/policy-check.mjs up/main $GREEN true
+      - run: npm run axir:backlog:validate
+      - name: rendering changes nothing
+        run: npm run axir:backlog:render && git diff --exit-code
+      - run: npx biome format ir/axir-backlog.json
+  tools:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        task: ['test:axir:tools', 'test:lint', 'test:format', 'test:contribution-policy', 'test:spelling']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1e7662e042cadc293f66dfa33a227edbb09f06ad
+          fetch-depth: 0
+      - run: git log -1 --format='tested %H %s'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run ${{ matrix.task }}
