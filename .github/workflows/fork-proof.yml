@@ -7,12 +7,16 @@ on:
       ref:
         description: commit sha to test
         required: true
+      only:
+        description: test files to run ten times instead of the suite (paths under src/ax)
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: inputs.only == ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,3 +33,49 @@ jobs:
         run: npm run test -w src/ax
       - name: spelling
         run: npm run test:spelling
+  guards:
+    if: inputs.only == ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - run: git log -1 --format='tested %H %s'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run test:format
+      - run: npm run test:lint
+      - run: npm run test:contribution-policy
+      - run: npm run axir:backlog:validate
+      - run: npm run test:axir:tools
+      - run: npm run build && npm run test:packages
+  only:
+    if: inputs.only != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='tested %H %s'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: probe
+        run: npx vitest run dsp/probe.test.ts && cat /tmp/probe.txt
+        working-directory: src/ax
+      - name: ten times
+        working-directory: src/ax
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          fails=0
+          for i in $(seq 10); do npx vitest run $ONLY > run.log 2>&1 || fails=$((fails+1)); grep -E 'Tests ' run.log; done
+          echo "failed runs: $fails of 10"
